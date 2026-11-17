@@ -39,6 +39,8 @@ ARCHIVE_MOUNT = os.environ.get("XPENG_ARCHIVE_MOUNT", "/mnt/archive")
 WPA_CONF = os.environ.get("XPENG_WPA_CONF",
                           "/etc/wpa_supplicant/wpa_supplicant-wlan0.conf")
 WIFI_IFACE = os.environ.get("XPENG_WIFI_IFACE", "wlan0")
+OBD_CONF = os.environ.get("XPENG_OBD_CONF", "/etc/xpeng-obd.conf")
+OBD_SERVICE = "xpeng-obd"
 
 # key -> (kind, label, help).  'choice' and 'int' are validated strictly.
 FIELDS = [
@@ -124,7 +126,8 @@ def run(cmd, timeout=15):
 
 def shell_page(title, active, body, message="", error=""):
     nav = ""
-    for href, label in (("/", "Status"), ("/settings", "Settings"), ("/wifi", "Wi-Fi")):
+    for href, label in (("/", "Status"), ("/settings", "Settings"), ("/wifi", "Wi-Fi"),
+                        ("/obd", "OBD")):
         cls = ' class="on"' if href == active else ""
         nav += '<a href="%s"%s>%s</a>' % (href, cls, label)
     note = ""
@@ -563,6 +566,158 @@ network on its next tick.</p>
     return shell_page("Wi-Fi", "/wifi", body, message, error)
 
 
+
+# ---------------------------------------------------------------------------
+# obd / bluetooth
+# ---------------------------------------------------------------------------
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+MAC_RE = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+
+def scrub(text):
+    return ANSI_RE.sub("", text)
+
+
+def obd_adapter():
+    try:
+        with open(OBD_CONF, encoding="utf-8") as fh:
+            for line in fh:
+                m = re.match(r"\s*OBD_ADAPTER\s*=\s*(\S+)", line)
+                if m:
+                    return m.group(1)
+    except FileNotFoundError:
+        return None
+    return None
+
+
+def obd_service():
+    rc, out = run(["systemctl", "is-active", OBD_SERVICE], timeout=5)
+    return scrub(out).strip() or "unknown"
+
+
+def obd_logs(count=6):
+    rc, out = run(["journalctl", "-u", OBD_SERVICE, "-n", str(count),
+                   "--no-pager", "-o", "cat"], timeout=8)
+    return [line for line in scrub(out).splitlines() if line.strip()]
+
+
+def scan_ble(seconds=8):
+    """[NEW]/[CHG] lines from bluetoothctl -> {mac: {name, rssi}}."""
+    rc, out = run(["bluetoothctl", "--timeout", str(seconds), "scan", "le"],
+                  timeout=seconds + 15)
+    found = {}
+    for line in scrub(out).splitlines():
+        m = re.search(r"Device ([0-9A-F:]{17})(?:\s+(\S.*))?$", line)
+        if not m:
+            continue
+        mac, name = m.group(1), (m.group(2) or "").strip()
+        entry = found.setdefault(mac, {"name": "", "rssi": None})
+        # only a [NEW] line carries a real name; the [CHG] lines repeat the
+        # address with RSSI text, which used to be mistaken for one
+        if ("[NEW]" in line and name and not name.startswith("RSSI")
+                and not re.fullmatch(r"[0-9A-F]{2}(-[0-9A-F]{2}){5}", name)):
+            entry["name"] = name
+        r = re.search(r"RSSI:\s*\S+\s*\((-?\d+)\)", line)
+        if r:
+            entry["rssi"] = int(r.group(1))
+    return found
+
+
+def write_obd_adapter(mac):
+    if not MAC_RE.match(mac or ""):
+        raise ValueError("not a MAC address")
+    if not os.path.exists(OBD_CONF):
+        raise ValueError("no %s - install the OBD agent first" % OBD_CONF)
+    with open(OBD_CONF, encoding="utf-8") as fh:
+        lines = fh.readlines()
+    out, seen = [], False
+    for line in lines:
+        if re.match(r"\s*OBD_ADAPTER\s*=", line):
+            out.append("OBD_ADAPTER=%s\n" % mac)
+            seen = True
+        else:
+            out.append(line)
+    if not seen:
+        out.append("OBD_ADAPTER=%s\n" % mac)
+    tmp = OBD_CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.writelines(out)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, OBD_CONF)
+    run(["systemctl", "restart", OBD_SERVICE], timeout=20)
+
+
+def pair_device(mac):
+    if not MAC_RE.match(mac or ""):
+        raise ValueError("not a MAC address")
+    notes = []
+    rc, out = run(["bluetoothctl", "pair", mac], timeout=35)
+    notes.append("pair: %s" % (scrub(out).strip().splitlines()[-1] if scrub(out).strip() else "no output"))
+    rc, out = run(["bluetoothctl", "trust", mac], timeout=15)
+    notes.append("trust: %s" % (scrub(out).strip().splitlines()[-1] if scrub(out).strip() else "no output"))
+    return "; ".join(notes)
+
+
+def obd_page(message="", error="", scanned=False):
+    adapter = obd_adapter()
+    service = obd_service()
+    rows = ['<tr><th>Agent service<div class="k">systemctl is-active</div></th>'
+            '<td class="v">%s</td></tr>' % esc(service)]
+    rows.append('<tr><th>Configured adapter<div class="k">OBD_ADAPTER in %s</div></th>'
+                '<td class="v">%s</td></tr>'
+                % (esc(OBD_CONF), esc(adapter) if adapter else
+                   '<span class="warn">not set</span> - install the agent first'))
+    rows.append('<tr><th>Bluetooth controller<div class="k">hci0</div></th>'
+                '<td class="v">%s</td></tr>' % esc(ble_controller()))
+    log_lines = obd_logs()
+    if log_lines:
+        rows.append('<tr><th>Last log lines</th><td class="v">%s</td></tr>'
+                    % "<br>".join(esc(line) for line in log_lines[-6:]))
+
+    scan_block = ""
+    if scanned:
+        found = scan_ble()
+        items = []
+        for mac, info in sorted(found.items(), key=lambda kv: -(kv[1]["rssi"] or -999)):
+            name = info["name"] or "(unnamed)"
+            mark = " - configured" if adapter and mac.lower() == adapter.lower() else ""
+            items.append(
+                '<tr><th>%s<div class="k">%s</div></th>'
+                '<td class="v">%s dBm%s</td>'
+                '<td><form method="post" action="/obd" style="display:inline">'
+                '<input type="hidden" name="address" value="%s">'
+                '<button name="action" value="use" style="margin:0 6px 0 0">Use</button>'
+                '<button name="action" value="pair" class="alt" style="margin:0">Pair</button>'
+                '</form></td></tr>'
+                % (esc(name), esc(mac), info["rssi"] if info["rssi"] is not None else "?",
+                   mark, esc(mac)))
+        scan_block = ('<h2>Devices in range</h2><table>%s</table>'
+                      % "".join(items)) if items else                      '<h2>Devices in range</h2><p class="sub">nothing found - is the adapter awake?</p>'
+
+    body = """
+<p class="sub">The Veepeak BLE adapter takes one link. "Use" writes
+<span class="k">OBD_ADAPTER</span> into the agent config and restarts the agent;
+"Pair" asks BlueZ to pair and trust the device, which ELM327 adapters often
+refuse - bleak connects without pairing, so Use is usually enough.</p>
+<table>%s</table>
+<h2>Scan</h2>
+<form method="get" action="/obd"><input type="hidden" name="scan" value="1">
+<button type="submit">Scan for BLE devices</button>
+<div class="h">8 s; the Wi-Fi and Bluetooth share the chip, so the link may blip</div></form>
+%s
+""" % ("".join(rows), scan_block)
+    return shell_page("OBD", "/obd", body, message, error)
+
+
+def ble_controller():
+    rc, out = run(["hciconfig", "hci0"], timeout=5)
+    out = scrub(out)
+    m = re.search(r"BD Address: ([0-9A-F:]+)", out)
+    up = "UP RUNNING" if "UP RUNNING" in out else "down"
+    return "%s %s" % (m.group(1) if m else "hci0", up)
+
+
 class Handler(BaseHTTPRequestHandler):
     user, password = credentials()
 
@@ -606,6 +761,8 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(settings_page(read_conf()))
         elif path == "/wifi":
             self.respond(wifi_page(scanned="scan=" in query))
+        elif path == "/obd":
+            self.respond(obd_page(scanned="scan=" in query))
         else:
             self.respond(shell_page("Not found", "", '<p class="sub">No such page.</p>'), 404)
 
@@ -630,6 +787,21 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as exc:
                 return self.respond(wifi_page(error="could not write the profile: %s" % exc), 500)
             return self.respond(wifi_page(message="Added %s." % ssid))
+
+        if path == "/obd":
+            action = (form.get("action") or [""])[0]
+            address = (form.get("address") or [""])[0]
+            try:
+                if action == "use":
+                    write_obd_adapter(address)
+                    return self.respond(obd_page(message="Adapter set to %s." % address))
+                if action == "pair":
+                    return self.respond(obd_page(message="%s: %s" % (address, pair_device(address))))
+            except ValueError as exc:
+                return self.respond(obd_page(error=str(exc)), 400)
+            except OSError as exc:
+                return self.respond(obd_page(error="failed: %s" % exc), 500)
+            return self.respond(obd_page(error="unknown action"), 400)
 
         if path in ("/", "/settings"):
             updates, rejected = {}, []

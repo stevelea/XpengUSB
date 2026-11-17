@@ -61,3 +61,10 @@ sudo bash install.sh      # on the Pi
   SSIDs are rejected for control characters, quotes and backslashes, PSKs must be
   8-63 printable characters or 64 hex, and priorities are range-checked - the page
   never runs a shell and never writes a key it does not own.
+- `/obd` - the Veepeak BLE adapter: agent service state, the configured
+  `OBD_ADAPTER`, the controller address, the last log lines, a BLE scan
+  (`bluetoothctl --timeout 8 scan le`), and per-device **Use** / **Pair**
+  buttons. Use writes `OBD_ADAPTER` into `/etc/xpeng-obd.conf` and restarts
+  `xpeng-obd`; Pair runs `bluetoothctl pair` + `trust` (ELM327 adapters often
+  refuse pairing - bleak connects without it, so Use is usually enough).
+  MAC addresses are validated before anything is written.
