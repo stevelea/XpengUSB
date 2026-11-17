@@ -1,19 +1,29 @@
 #!/usr/bin/env python3
-"""xpeng-settings - a small web form for the XPENG archiver's settings.
+"""xpeng-settings - status, settings and Wi-Fi for the XPENG archiver.
 
-Deliberately tiny and dependency-free (stdlib only): it edits a whitelist of keys
-in /root/teslausb_setup_variables.conf and nothing else. No shell, no eval, no
-template engine - every value is validated against its own type before it is
-written, so a request cannot inject a command or another variable.
+Pages:
+  /           status   - what the archiver is doing right now, and board health
+  /settings   settings - the whitelisted XPENG_* keys
+  /wifi       wifi     - list, scan and add Wi-Fi networks
+
+Deliberately tiny and dependency-free (stdlib only). It edits a whitelist of
+keys in /root/teslausb_setup_variables.conf and a controlled subset of
+/etc/wpa_supplicant/wpa_supplicant-wlan0.conf, and nothing else. No shell, no
+eval, no template engine - every value is validated against its own type before
+it is written, so a request cannot inject a command or another variable. The
+only subprocesses are fixed argument vectors (iw, wpa_cli).
 
 Run:  XPENG_SETTINGS_CONF=/root/teslausb_setup_variables.conf python3 xpeng-settings
 Auth: HTTP Basic; credentials in /etc/xpeng-settings.env (mode 600).
 """
 import base64
+import json
 import os
 import re
 import secrets
+import subprocess
 import sys
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from urllib.parse import parse_qs
 
@@ -21,6 +31,14 @@ CONF = os.environ.get("XPENG_SETTINGS_CONF", "/root/teslausb_setup_variables.con
 ENV = os.environ.get("XPENG_SETTINGS_ENV", "/etc/xpeng-settings.env")
 PORT = int(os.environ.get("XPENG_SETTINGS_PORT", "8081"))
 BIND = os.environ.get("XPENG_SETTINGS_BIND", "0.0.0.0")
+
+STATUS_FILE = os.environ.get("XPENG_STATUS_FILE", "/var/lib/xpeng/status.json")
+DRIVE_IMAGE = os.environ.get("XPENG_GADGET_IMAGE", "/backingfiles/cam_disk.bin")
+CAM_MOUNT = os.environ.get("CAM_MOUNT", "/mnt/cam")
+ARCHIVE_MOUNT = os.environ.get("XPENG_ARCHIVE_MOUNT", "/mnt/archive")
+WPA_CONF = os.environ.get("XPENG_WPA_CONF",
+                          "/etc/wpa_supplicant/wpa_supplicant-wlan0.conf")
+WIFI_IFACE = os.environ.get("XPENG_WIFI_IFACE", "wlan0")
 
 # key -> (kind, label, help).  'choice' and 'int' are validated strictly.
 FIELDS = [
@@ -69,6 +87,59 @@ CHOICE_LABELS = {
 LIMITS = {"XPENG_RETENTION_DAYS": (0, 3650), "XPENG_DRIVE_RETENTION_DAYS": (0, 3650),
           "XPENG_MIN_AGE": (0, 86400),
           "XPENG_EMERGENCY_INTERVAL": (30, 86400), "XPENG_NORMAL_INTERVAL": (30, 86400)}
+
+STYLE = """
+ :root{color-scheme:dark}
+ body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:20px;background:#111;color:#ddd;max-width:900px}
+ h1{font-size:19px;margin:0 0 2px} h2{font-size:16px;margin:26px 0 6px}
+ p.sub{margin:0 0 18px;color:#888;font-size:13px}
+ nav a{color:#7fb3e8;text-decoration:none;margin-right:14px;font-size:13px}
+ nav a.on{color:#fff;border-bottom:1px solid #7fb3e8}
+ table{width:100%;border-collapse:collapse} th,td{text-align:left;padding:9px 8px;border-top:1px solid #262626;vertical-align:top}
+ th{width:44%;font-weight:500} td.k{width:36%;color:#aaa} .k{color:#666;font:12px ui-monospace,monospace}
+ .h{color:#888;font-size:12px;margin-top:4px}
+ .v{font:13px ui-monospace,monospace;color:#eee}
+ .ok{color:#7fcf9b} .warn{color:#e8c07f} .bad{color:#e88}
+ input,select{background:#1b1b1b;color:#eee;border:1px solid #333;border-radius:6px;padding:6px 8px;font:inherit}
+ button{background:#2b6cb0;color:#fff;border:0;border-radius:6px;padding:9px 16px;font:inherit;cursor:pointer;margin-top:16px}
+ button.alt{background:#333}
+ .msg{background:#243b2b;border:1px solid #2f5a3c;color:#cfc;padding:8px 12px;border-radius:6px;margin-bottom:14px}
+ .err{background:#3b2424;border:1px solid #5a2f2f;color:#fcc;padding:8px 12px;border-radius:6px;margin-bottom:14px}
+"""
+
+
+def esc(value):
+    return (str(value).replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace('"', "&quot;"))
+
+
+def run(cmd, timeout=15):
+    """Fixed argv only - never a shell."""
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return proc.returncode, proc.stdout
+    except Exception:
+        return 1, ""
+
+
+def shell_page(title, active, body, message="", error=""):
+    nav = ""
+    for href, label in (("/", "Status"), ("/settings", "Settings"), ("/wifi", "Wi-Fi")):
+        cls = ' class="on"' if href == active else ""
+        nav += '<a href="%s"%s>%s</a>' % (href, cls, label)
+    note = ""
+    if error:
+        note = '<div class="err">%s</div>' % esc(error)
+    elif message:
+        note = '<div class="msg">%s</div>' % esc(message)
+    return """<!doctype html><meta charset="utf-8"><title>%s - XPENG archiver</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>%s</style>
+<h1>XPENG archiver</h1>
+<nav>%s</nav>
+%s
+%s
+""" % (esc(title), STYLE, nav, note, body)
 
 
 def read_conf():
@@ -146,39 +217,350 @@ def credentials():
     return user, password
 
 
-def page(values, message=""):
+# ---------------------------------------------------------------------------
+# status
+# ---------------------------------------------------------------------------
+
+def human_age(ts):
+    try:
+        delta = int(time.time() - float(ts))
+    except Exception:
+        return "?"
+    if delta < 0:
+        return "in the future"
+    if delta < 90:
+        return "%d s ago" % delta
+    if delta < 5400:
+        return "%d min ago" % (delta // 60)
+    if delta < 172800:
+        return "%d h ago" % (delta // 3600)
+    return "%d d ago" % (delta // 86400)
+
+
+def read_status():
+    try:
+        with open(STATUS_FILE, encoding="utf-8") as fh:
+            return json.load(fh)
+    except Exception:
+        return None
+
+
+def dir_usage(path):
+    """(total_gb, free_gb, pct_used) or None when the path is absent."""
+    try:
+        st = os.statvfs(path)
+    except OSError:
+        return None
+    total = st.f_blocks * st.f_frsize
+    free = st.f_bavail * st.f_frsize
+    if total <= 0:
+        return None
+    used = total - free
+    return (total / 1e9, free / 1e9, 100.0 * used / total)
+
+
+def is_mounted(path):
+    try:
+        return os.path.ismount(path)
+    except OSError:
+        return False
+
+
+def wifi_status():
+    rc, out = run(["wpa_cli", "-i", WIFI_IFACE, "status"], timeout=8)
+    info = {}
+    if rc == 0:
+        for line in out.splitlines():
+            if "=" in line:
+                k, v = line.split("=", 1)
+                info[k] = v
+    return info
+
+
+def board_facts():
+    facts = {}
+    try:
+        with open("/proc/uptime") as fh:
+            facts["uptime"] = int(float(fh.read().split()[0]))
+    except Exception:
+        facts["uptime"] = None
+    try:
+        with open("/proc/loadavg") as fh:
+            facts["load"] = fh.read().split()[0]
+    except Exception:
+        facts["load"] = "?"
+    try:
+        mem = {}
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                k, v = line.split(":", 1)
+                mem[k] = int(v.split()[0])
+        facts["mem_used_pct"] = 100.0 * (1 - mem["MemAvailable"] / mem["MemTotal"])
+    except Exception:
+        facts["mem_used_pct"] = None
+    for zone in ("/sys/class/thermal/thermal_zone0/temp",
+                 "/sys/class/hwmon/hwmon0/temp1_input"):
+        try:
+            with open(zone) as fh:
+                facts["temp_c"] = int(fh.read().strip()) / 1000.0
+            break
+        except Exception:
+            continue
+    try:
+        udcs = os.listdir("/sys/class/udc")
+        facts["udc"] = udcs[0] if udcs else None
+        if facts["udc"]:
+            with open("/sys/class/udc/%s/state" % facts["udc"]) as fh:
+                facts["udc_state"] = fh.read().strip()
+    except Exception:
+        facts["udc_state"] = None
+    return facts
+
+
+def human_gb(value):
+    return "%.1f GB" % value if value is not None else "?"
+
+
+def status_page():
+    st = read_status()
+    facts = board_facts()
+    wifi = wifi_status()
+    rows = []
+
+    def row(label, value, hint=""):
+        rows.append('<tr><th>%s</th><td class="v">%s%s</td></tr>'
+                    % (esc(label), value, '<div class="h">%s</div>' % esc(hint) if hint else ""))
+
+    if st:
+        state = esc(st.get("state", "?"))
+        cls = "ok" if state in ("done", "starting") else ("bad" if state == "error" else "warn")
+        row("Archiver state", '<span class="%s">%s</span> (lane %s, %s)'
+            % (cls, state, esc(st.get("lane", "?")), esc(human_age(st.get("ts", 0)))))
+        row("Last run", "copied %s, verified %s, deleted %s, failed %s"
+            % (st.get("copied", 0), st.get("verified", 0), st.get("deleted", 0), st.get("failed", 0)),
+            "%s clip(s) pending, %s in the archive index" % (st.get("pending", 0), st.get("index", 0)))
+        row("Car drive (clips)", "%s clip(s), %s MB free"
+            % (st.get("drive_clips", "?"), st.get("drive_free_mb", "?")))
+    else:
+        row("Archiver state", '<span class="warn">no status yet</span>',
+            "written by the lane on its next run: %s" % STATUS_FILE)
+
+    drive = dir_usage(os.path.dirname(DRIVE_IMAGE) or "/")
+    if drive:
+        row("Card filesystem", "%s of %s free (%.0f%% used)"
+            % (human_gb(drive[1]), human_gb(drive[0]), drive[2]))
+    cam = dir_usage(CAM_MOUNT)
+    row("Drive image", "%s%s" % (esc(DRIVE_IMAGE),
+        (" - mounted read-only at %s" % CAM_MOUNT) if is_mounted(CAM_MOUNT) else " - not mounted"))
+    arch = dir_usage(ARCHIVE_MOUNT)
+    row("NAS archive", ("mounted, %s free" % human_gb(arch[1])) if is_mounted(ARCHIVE_MOUNT)
+        else '<span class="warn">not mounted</span>')
+
+    row("Network", "%s, %s" % (esc(wifi.get("ssid") or "not associated"),
+                              esc(wifi.get("ip_address") or "no address")),
+        "gadget %s" % esc(facts.get("udc_state") or "unknown"))
+    if facts.get("uptime") is not None:
+        up = facts["uptime"]
+        row("Board", "up %dd %dh %dm, load %s, mem %.0f%%%s"
+            % (up // 86400, (up % 86400) // 3600, (up % 3600) // 60, facts["load"],
+               facts["mem_used_pct"] or 0,
+               (", %.1f C" % facts["temp_c"]) if facts.get("temp_c") else ""))
+
+    body = ('<p class="sub">Live view of the board. Refreshes when you reload.</p>'
+            '<table>%s</table>' % "".join(rows))
+    return shell_page("Status", "/", body)
+
+
+# ---------------------------------------------------------------------------
+# settings
+# ---------------------------------------------------------------------------
+
+def settings_page(values, message="", error=""):
     rows = []
     for key, kind, label, help_ in FIELDS:
         cur = values.get(key, "")
         if kind == "choice":
             opts = "".join(
                 '<option value="%s"%s>%s</option>'
-                % (c, " selected" if c == cur else "", CHOICE_LABELS.get((key, c), c))
+                % (esc(c), " selected" if c == cur else "", esc(CHOICE_LABELS.get((key, c), c)))
                 for c in CHOICES[key])
-            control = '<select name="%s">%s</select>' % (key, opts)
+            control = '<select name="%s">%s</select>' % (esc(key), opts)
         else:
-            control = '<input name="%s" value="%s" size="28">' % (key, cur)
+            control = '<input name="%s" value="%s" size="28">' % (esc(key), esc(cur))
         rows.append(
             '<tr><th>%s<div class="k">%s</div></th><td>%s<div class="h">%s</div></td></tr>'
-            % (label, key, control, help_))
-    return """<!doctype html><meta charset="utf-8"><title>XPENG archiver settings</title>
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<style>
- :root{color-scheme:dark}
- body{font:15px/1.5 system-ui,sans-serif;margin:0;padding:20px;background:#111;color:#ddd;max-width:900px}
- h1{font-size:19px;margin:0 0 2px} p.sub{margin:0 0 18px;color:#888;font-size:13px}
- table{width:100%%;border-collapse:collapse} th,td{text-align:left;padding:10px 8px;border-top:1px solid #262626;vertical-align:top}
- th{width:44%%;font-weight:500} .k{color:#666;font:12px ui-monospace,monospace}
- .h{color:#888;font-size:12px;margin-top:4px}
- input,select{background:#1b1b1b;color:#eee;border:1px solid #333;border-radius:6px;padding:6px 8px;font:inherit}
- button{background:#2b6cb0;color:#fff;border:0;border-radius:6px;padding:9px 16px;font:inherit;cursor:pointer;margin-top:16px}
- .msg{background:#243b2b;border:1px solid #2f5a3c;color:#cfc;padding:8px 12px;border-radius:6px;margin-bottom:14px}
-</style>
-<h1>XPENG archiver</h1>
-<p class="sub">Settings for the car Pi. Saving rewrites the config file; services pick it up on their next run.</p>
+            % (esc(label), esc(key), control, esc(help_)))
+    body = ('<p class="sub">Settings for the car board. Saving rewrites the config file; '
+            'the lane picks it up on its next run.</p>'
+            '<form method="post" action="/settings"><table>%s</table>'
+            '<button type="submit">Save</button></form>' % "".join(rows))
+    return shell_page("Settings", "/settings", body, message, error)
+
+
+# ---------------------------------------------------------------------------
+# wifi
+# ---------------------------------------------------------------------------
+
+NETWORK_RE = re.compile(r"network\s*=\s*\{([^}]*)\}", re.S)
+
+
+def read_wifi_networks():
+    try:
+        with open(WPA_CONF, encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return []
+    out = []
+    for block in NETWORK_RE.findall(text):
+        net = {"ssid": "", "priority": "", "has_psk": False, "hidden": False}
+        for line in block.splitlines():
+            line = line.strip()
+            if line.startswith("ssid="):
+                net["ssid"] = line[5:].strip().strip('"')
+            elif line.startswith("priority="):
+                net["priority"] = line[9:].strip()
+            elif line.startswith("psk="):
+                net["has_psk"] = True
+            elif line.startswith("scan_ssid=1"):
+                net["hidden"] = True
+        if net["ssid"]:
+            out.append(net)
+    return out
+
+
+def valid_ssid(raw):
+    ssid = (raw or "").strip()
+    if not ssid or len(ssid.encode("utf-8")) > 32:
+        return None
+    # no control characters, and nothing that could break the wpa_supplicant
+    # quoting or escape into another directive
+    if re.search(r'[\x00-\x1f\x7f"\\]', ssid):
+        return None
+    return ssid
+
+
+def valid_psk(raw):
+    psk = (raw or "").strip()
+    if re.fullmatch(r"[0-9a-fA-F]{64}", psk):
+        return psk
+    if 8 <= len(psk) <= 63 and re.fullmatch(r"[\x20-\x7e]+", psk):
+        return psk
+    return None
+
+
+def add_wifi_network(ssid, psk, priority="0", hidden=False):
+    psk = valid_psk(psk)
+    ssid = valid_ssid(ssid)
+    if not ssid:
+        raise ValueError("invalid SSID (1-32 characters, no quotes or backslashes)")
+    if not psk:
+        raise ValueError("invalid password (8-63 printable characters, or 64 hex)")
+    try:
+        prio = int(priority or 0)
+    except ValueError:
+        raise ValueError("invalid priority")
+    if not -999 <= prio <= 999:
+        raise ValueError("priority must be between -999 and 999")
+    block = ['\nnetwork={', '\tssid="%s"' % ssid, '\tpsk="%s"' % psk,
+             '\tpriority=%d' % prio]
+    if hidden:
+        block.append('\tscan_ssid=1')
+    block.append('}\n')
+    text = ""
+    try:
+        with open(WPA_CONF, encoding="utf-8") as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        text = ("ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\n"
+                "update_config=1\ncountry=AU\n")
+    tmp = WPA_CONF + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(text.rstrip("\n") + "\n" + "\n".join(block))
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, WPA_CONF)
+    # apply without dropping the current association
+    run(["wpa_cli", "-i", WIFI_IFACE, "reconfigure"], timeout=10)
+    return ssid
+
+
+def scan_wifi():
+    rc, out = run(["iw", "dev", WIFI_IFACE, "scan"], timeout=25)
+    if rc != 0 or "BSS " not in out:
+        return []
+    seen = {}
+    ssid, signal, secure = None, None, False
+    for line in out.splitlines():
+        m = re.match(r"BSS ([0-9a-f:]{17})", line)
+        if m:
+            if ssid:
+                key = ssid
+                if key not in seen or seen[key][0] < (signal or -999):
+                    seen[key] = (signal or -999, secure)
+            ssid, signal, secure = None, None, False
+        elif line.strip().startswith("signal:"):
+            try:
+                signal = float(line.split(":", 1)[1].split()[0])
+            except Exception:
+                signal = None
+        elif line.strip().startswith("SSID:"):
+            ssid = line.split(":", 1)[1].strip()
+        elif "RSN:" in line or "WPA:" in line:
+            secure = True
+    if ssid:
+        if ssid not in seen or seen[ssid][0] < (signal or -999):
+            seen[ssid] = (signal or -999, secure)
+    return sorted(((k, v[0], v[1]) for k, v in seen.items()), key=lambda item: -item[1])
+
+
+def wifi_page(message="", error="", scanned=False):
+    nets = read_wifi_networks()
+    rows = []
+    for net in nets:
+        rows.append('<tr><th>%s<div class="k">priority %s</div></th><td class="v">%s%s</td></tr>'
+                    % (esc(net["ssid"]), esc(net["priority"] or "-"),
+                       "WPA-PSK" if net["has_psk"] else "open",
+                       " (hidden)" if net["hidden"] else ""))
+    known = ('<table>%s</table>' % "".join(rows)) if rows else '<p class="sub">none configured</p>'
+
+    scan_block = ""
+    if scanned:
+        found = scan_wifi()
+        known_ssids = {n["ssid"] for n in nets}
+        lines = []
+        for ssid, sig, secure in found:
+            mark = " (configured)" if ssid in known_ssids else ""
+            lines.append('<tr><th>%s</th><td class="v">%s dBm%s</td></tr>'
+                         % (esc(ssid), int(sig), mark))
+        scan_block = ('<h2>Networks in range</h2><table>%s</table>'
+                      % "".join(lines)) if lines else \
+                     '<h2>Networks in range</h2><p class="sub">scan found nothing - the interface may be down</p>'
+
+    body = """
+<p class="sub">A new network is appended to the wpa_supplicant profile and applied
+with <span class="k">reconfigure</span>. A network with a lower priority does not
+disturb the current link, but a <span class="k">reconfigure</span> can blip Wi-Fi
+for a few seconds while it re-associates - harmless, the archiver simply sees no
+network on its next tick.</p>
+<h2>Configured</h2>%s
+<form method="post" action="/wifi"><table>
+<tr><th>Add a network<div class="k">ssid</div></th>
+    <td><input name="ssid" size="28" placeholder="network name"></td></tr>
+<tr><th>Password<div class="k">psk</div></th>
+    <td><input name="psk" size="28" type="password" autocomplete="new-password">
+    <div class="h">8-63 characters, or 64 hex digits for a precomputed key</div></td></tr>
+<tr><th>Priority<div class="k">priority</div></th>
+    <td><input name="priority" size="6" value="100">
+    <div class="h">higher wins: home 100, a phone hotspot 0, the car -10</div></td></tr>
+<tr><th>Hidden network<div class="k">scan_ssid</div></th>
+    <td><input type="checkbox" name="hidden" value="1"></td></tr>
+</table><button type="submit">Add network</button></form>
+<h2>Scan</h2>
+<form method="get" action="/wifi"><input type="hidden" name="scan" value="1">
+<button type="submit" class="alt">Scan for networks</button>
+<div class="h">takes a few seconds; the interface is busy during the scan</div></form>
 %s
-<form method="post"><table>%s</table><button type="submit">Save</button></form>
-""" % ('<div class="msg">%s</div>' % message if message else "", "".join(rows))
+""" % (known, scan_block)
+    return shell_page("Wi-Fi", "/wifi", body, message, error)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -205,46 +587,71 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def respond(self, body, code=200):
+        data = body.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(data)
+
     def do_GET(self):
         if not self.authorised():
             return self.need_auth()
-        body = page(read_conf()).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        path, _, query = self.path.partition("?")
+        if path in ("/", "/status"):
+            self.respond(status_page())
+        elif path == "/settings":
+            self.respond(settings_page(read_conf()))
+        elif path == "/wifi":
+            self.respond(wifi_page(scanned="scan=" in query))
+        else:
+            self.respond(shell_page("Not found", "", '<p class="sub">No such page.</p>'), 404)
 
     def do_POST(self):
         if not self.authorised():
             return self.need_auth()
         length = int(self.headers.get("Content-Length", "0"))
+        if length > 8192:
+            return self.respond(shell_page("Too large", "", '<p class="sub">Request too large.</p>'), 413)
         form = parse_qs(self.rfile.read(length).decode("utf-8"))
-        updates, rejected = {}, []
-        for key, kind, _, _ in FIELDS:
-            raw = (form.get(key) or [""])[0]
-            val = validate(key, kind, raw)
-            if val is None:
-                rejected.append(key)
-            else:
-                updates[key] = val
-        if rejected:
-            body = page(read_conf(), "Rejected: " + ", ".join(rejected)).encode()
-            code = 400
-        else:
+        path = self.path.partition("?")[0]
+
+        if path == "/wifi":
+            try:
+                ssid = add_wifi_network(
+                    (form.get("ssid") or [""])[0],
+                    (form.get("psk") or [""])[0],
+                    (form.get("priority") or ["100"])[0],
+                    (form.get("hidden") or [""])[0] == "1")
+            except ValueError as exc:
+                return self.respond(wifi_page(error=str(exc)), 400)
+            except OSError as exc:
+                return self.respond(wifi_page(error="could not write the profile: %s" % exc), 500)
+            return self.respond(wifi_page(message="Added %s." % ssid))
+
+        if path in ("/", "/settings"):
+            updates, rejected = {}, []
+            for key, kind, _, _ in FIELDS:
+                raw = (form.get(key) or [""])[0]
+                val = validate(key, kind, raw)
+                if val is None:
+                    rejected.append(key)
+                else:
+                    updates[key] = val
+            if rejected:
+                return self.respond(settings_page(read_conf(),
+                                                  error="Rejected: " + ", ".join(rejected)), 400)
             write_conf(updates)
-            body = page(read_conf(), "Saved.").encode()
-            code = 200
-        self.send_response(code)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+            return self.respond(settings_page(read_conf(), message="Saved."))
+
+        self.respond(shell_page("Not found", "", '<p class="sub">No such page.</p>'), 404)
 
 
 if __name__ == "__main__":
     if os.environ.get("XPENG_SETTINGS_SELFTEST") == "1":
-        print("conf:", CONF, "fields:", len(FIELDS))
+        print("conf:", CONF, "fields:", len(FIELDS), "wpa:", WPA_CONF)
         sys.exit(0)
     print("xpeng-settings on %s:%d, conf %s" % (BIND, PORT, CONF), file=sys.stderr)
     HTTPServer((BIND, PORT), Handler).serve_forever()

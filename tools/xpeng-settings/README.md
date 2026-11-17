@@ -46,3 +46,18 @@ test suite demonstrates.
 ```bash
 sudo bash install.sh      # on the Pi
 ```
+
+## Pages
+
+- `/` - **status**: archiver state and the counts from
+  `/var/lib/xpeng/status.json` (written by every lane run), card and NAS usage,
+  whether the drive image is mounted read-only, the SSID and address, UDC state,
+  uptime/load/memory/temperature. Read-only; no inputs.
+- `/settings` - the whitelisted `XPENG_*` keys (unchanged behaviour).
+- `/wifi` - list the configured networks, scan for networks in range, and add one
+  (SSID, PSK, priority, hidden). The add appends a `network={}` block to
+  `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf` (mode 600) and applies it with
+  `wpa_cli reconfigure`; a `reconfigure` can blip the link for a few seconds.
+  SSIDs are rejected for control characters, quotes and backslashes, PSKs must be
+  8-63 printable characters or 64 hex, and priorities are range-checked - the page
+  never runs a shell and never writes a key it does not own.
