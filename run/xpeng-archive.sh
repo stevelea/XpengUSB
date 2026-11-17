@@ -79,6 +79,50 @@ DRIVE_RETENTION_DAYS="${XPENG_DRIVE_RETENTION_DAYS:-14}"
 IDLE_OK="${XPENG_IDLE_OK:-0}"
 RSYNC="${XPENG_RSYNC:-rsync}"
 
+# Run status, for the MQTT bridge (tools/obd-mqtt) to publish to Home Assistant.
+# Best effort on purpose: a read-only /var/lib, a non-root run or the test
+# harness must never fail an archive because a status file could not be written.
+STATUS_FILE="${XPENG_STATUS_FILE:-/var/lib/xpeng/status.json}"
+PENDING=0 COPIED=0 VERIFIED_N=0 DELETED_N=0 BAD_N=0 DRIVE_CLIPS=0 DRIVE_FREE_MB=0 INDEX_N=0
+STATUS_STATE="starting"
+
+# Counting the index must not depend on it existing: the first run has no
+# index yet, and `< missing` aborts the redirection before 2>/dev/null can
+# silence it, which printed a shell error into the journal on every first pass.
+# "Is this path a mount point?" without depending on mountpoint(1): macOS has
+# no such binary, and the suite runs there too. Fall back to comparing the
+# device of the directory with the device of its parent.
+function is_mountpoint () {
+  local dir="${1:-}" a b
+  [ -n "$dir" ] || return 1
+  if command -v mountpoint > /dev/null 2>&1; then
+    mountpoint -q "$dir"
+    return
+  fi
+  case "$(uname -s)" in
+    Darwin) a="$(stat -f %d "$dir" 2>/dev/null)"; b="$(stat -f %d "$dir/.." 2>/dev/null)" ;;
+    *)      a="$(stat -c %d "$dir" 2>/dev/null)"; b="$(stat -c %d "$dir/.." 2>/dev/null)" ;;
+  esac
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" != "$b" ]
+}
+
+function index_count () {
+  [ -r "$INDEX" ] || { printf '0\n'; return 0; }
+  wc -l < "$INDEX" | tr -d ' '
+}
+
+function status_emit () {
+  STATUS_STATE="${1:-$STATUS_STATE}"
+  local dir
+  dir="$(dirname "$STATUS_FILE")"
+  mkdir -p "$dir" 2>/dev/null || return 0
+  printf '{"state":"%s","lane":"%s","ts":%s,"pending":%s,"copied":%s,"verified":%s,"deleted":%s,"failed":%s,"drive_clips":%s,"drive_free_mb":%s,"index":%s}\n' \
+    "$STATUS_STATE" "$LANE" "$(date +%s)" "$PENDING" "$COPIED" "$VERIFIED_N" \
+    "$DELETED_N" "$BAD_N" "$DRIVE_CLIPS" "$DRIVE_FREE_MB" "$INDEX_N" \
+    > "$STATUS_FILE.tmp" 2>/dev/null && mv -f "$STATUS_FILE.tmp" "$STATUS_FILE" 2>/dev/null
+  return 0
+}
+
 # Optional: after a clip is verified in the archive, also push it somewhere else.
 # OFF by default and deliberately so: pushing a second copy costs bandwidth on a
 # link that is the bottleneck (a Zero W manages ~1.2-1.5 MB/s), so the preferred
@@ -135,6 +179,8 @@ function policy_allows {
 STATE="$(network_state)"
 if ! policy_allows "$STATE"; then
   log "network=$STATE policy=$POLICY - nothing to do"
+  STATUS_STATE="idle"
+  status_emit idle
   exit 0
 fi
 log "network=$STATE policy=$POLICY - syncing"
@@ -170,9 +216,15 @@ for d in "$SRC_ROOT"/*/; do
   fi
 done
 
-if [ ! -d "$ARCHIVE_ROOT" ]; then
-  log "archive $ARCHIVE_ROOT is not mounted - refusing to touch the drive"
-  exit 1
+if [ "${XPENG_ARCHIVE_REQUIRE_MOUNT:-1}" = 1 ] && ! is_mountpoint "$ARCHIVE_ROOT"; then
+  # In XPENG mode archiveloop execs the XPENG loop before it would have mounted
+  # the archive, so the lane owns the mount. fstab has it as noauto on purpose:
+  # boot must not block on a NAS that is away.
+  if ! mount "$ARCHIVE_ROOT" 2>/dev/null; then
+    log "archive $ARCHIVE_ROOT is not mounted and cannot be mounted - nothing to do"
+    exit 1
+  fi
+  log "mounted $ARCHIVE_ROOT"
 fi
 
 mkdir -p "$(dirname "$INDEX")" 2>/dev/null || true
@@ -253,6 +305,11 @@ fi
 
 TOTAL="$(wc -l < "$CAND" | tr -d ' ')"
 log "scanned $scanned file(s): $TOTAL new, $skipped_unsettled not settled/empty, $skipped_view other view"
+PENDING="$TOTAL" DRIVE_CLIPS="$scanned"
+DRIVE_FREE_MB="$(df -Pm "$SRC_ROOT" 2>/dev/null | awk 'NR==2 {print $4}')"
+[ -n "${DRIVE_FREE_MB:-}" ] || DRIVE_FREE_MB=0
+INDEX_N="$(index_count)"
+status_emit scanned
 
 # Nothing new to copy is NOT the same as nothing to do: the retention sweep
 # below still has to run, or clips past the window would only ever be deleted on
@@ -267,6 +324,12 @@ ok=0
 bad=0
 VERIFIED="$TMPDIR_RUN/verified"
 : > "$VERIFIED"
+# DEST is needed by the end-of-run cleanup even when there was nothing to copy,
+# so it is resolved here rather than inside the copy branch (SKIP_COPY=1 used to
+# trip `set -u` with "DEST: unbound variable" and exit non-zero on every run
+# where the drive held nothing new).
+DEST="$ARCHIVE_ROOT/$SUBDIR"
+
 if [ "$SKIP_COPY" -eq 0 ]; then
 # ---------------------------------------------------------------------------
 # Copy into the SAME layout the car uses on the stick: <subdir>/XP_DCIM/<clip>
@@ -279,10 +342,10 @@ if [ "$SKIP_COPY" -eq 0 ]; then
 # Filenames are already unique (they carry the car's timestamp), so a flat
 # layout loses nothing.
 # ---------------------------------------------------------------------------
-DEST="$ARCHIVE_ROOT/$SUBDIR"
 mkdir -p "$DEST"
 
 log "copying $TOTAL clip(s) to $DEST"
+status_emit copying
 
 if ! "$RSYNC" -rt --no-perms --no-owner --no-group --no-specials --no-devices \
       --partial --relative --files-from="$CAND" "$SRC_ROOT/" "$DEST/" \
@@ -290,6 +353,7 @@ if ! "$RSYNC" -rt --no-perms --no-owner --no-group --no-specials --no-devices \
 then
   log "rsync failed - nothing will be deleted"
   sed 's/^/  rsync: /' "$TMPDIR_RUN/rsync.log" >&2 || true
+  status_emit error
   exit 1
 fi
 
@@ -317,11 +381,18 @@ fi
 
 ok="$(wc -l < "$VERIFIED" | tr -d ' ')"
 log "verified $ok of $TOTAL clip(s)"
+VERIFIED_N="$ok" BAD_N="$bad"
+INDEX_N="$(index_count)"
+status_emit verified
 
 if [ "$ok" -gt 0 ]; then
   cat "$VERIFIED" >> "$INDEX"
   LC_ALL=C sort -u "$INDEX" -o "$INDEX"
 fi
+# Re-read after the append: the status published above is emitted before it, so
+# "index" would otherwise always show the pre-run count.
+INDEX_N="$(index_count)"
+status_emit verified
 
 # --- optional push (best effort, never fatal) --------------------------
 if [ -n "$PUSH_TARGET" ] && [ "$ok" -gt 0 ]; then
@@ -386,6 +457,8 @@ else
   fi
 fi
 
+DELETED_N="$deleted"
+
 # --- retention: drop archive folders older than N days --------------------
 # Deliberately after the copy and the index update, so a failed or interrupted run
 # never prunes what it had not yet archived.
@@ -418,8 +491,11 @@ fi
 
 if [ "$bad" -gt 0 ]; then
   log "finished with $bad unverified clip(s) left on the drive"
+  status_emit error
   exit 1
 fi
 
 log "done: $ok archived, $deleted deleted, $kept kept"
+PENDING=0
+status_emit "done"
 exit 0

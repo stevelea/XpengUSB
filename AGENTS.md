@@ -9,6 +9,12 @@ rclone), optionally over Tailscale, and deletes them only after a verified uploa
 the archive lands on the NAS and verifies, and the clips are browsable in a dashcam viewer.
 Frigate live view is optional and works. Scheduling is **not** automated yet.
 
+**Board since 2026-11-17: Orange Pi Zero 2W (H618)** — hostname `opixpeng`, 192.168.1.152,
+Armbian 26.11 trixie / kernel 6.18.63, installed by `setup/armbian/install-xpeng.sh`.
+The Pi Zero W card was reflashed for it after rescuing 303 unarchived clips. Reach it with
+`ssh opixpeng` — that entry ProxyJumps via the wired `orangepi` box because this Mac's Wi-Fi
+cannot ARP Wi-Fi clients.
+
 **Branch `main` holds the first implementation:** `run/xpeng-{loop,archive,network-state}.sh`
 behind `XPENG_MODE=true`, with `tests/xpeng-test.sh` (45 assertions, runs on macOS/Linux, no
 board needed). The Tesla path is untouched when `XPENG_MODE` is off. Read
@@ -39,12 +45,19 @@ the hardware verdicts.
 - `teslausb-www/` — Tesla-specific web UI (event folders); leave it off for XPENG.
 - `doc/` — upstream docs; `doc/XpengPort.md` is ours, and `doc/P0-gadget-bringup.md`
   is the hardware bring-up checklist.
+- `setup/armbian/install-xpeng.sh` — **the non-Pi (P7) install path**: configfs + musb gadget,
+  64 GiB sparse drive image at `/backingfiles/cam_disk.bin`, units, and the loop service. No
+  dwc2, no `config.txt`, no partition surgery — the OTG port is `dr_mode = peripheral` in
+  mainline and the image is a file on the root filesystem.
 - `tools/xpeng-gadget-test.sh` — run **on the Pi** to make it present a drive
   (`g_mass_storage`, MBR+FAT32 image with `XP_DCIM`/`XP_EMER_DCIM`).
 - `tools/xpeng-drive-inventory.sh` — run **on the Pi**: mounts the drive image read-only and
   lists its folders and newest clips. Answers "did the car write anything, and where?".
 - `tools/xpeng-settings/` — the Pi's settings page (stdlib Python, port 8081). `install.sh`
   also purges nginx from the Pi.
+- `tools/obd-mqtt/` — standalone OBD-II → MQTT bridge for the same board: the `ha-odb`
+  ELM327/ISO-TP code on plain bleak, polling the Veepeak BLE adapter while the car is
+  away and publishing HA discovery (`xpeng/obd/*`). Away-only by default; see its README.
 - **No viewer is included.** The reference deployment points an existing XPENG dashcam
   viewer (indexing `XP_DCIM` / `XP_EMER_DCIM`) at the archive; the archiver's default
   `XPENG_ARCHIVE_SUBDIR` targets that tree. See `doc/XpengPort.md` §7.9.
@@ -68,6 +81,17 @@ the hardware verdicts.
   one to reuse; do not invent a second dedupe scheme.
 - New files on this SMB mount cannot be created with the `write` tool: create with
   `cat > file <<'EOF'` (or `: > file`) first, then `read`, then edit.
+- **The Zero 2W's power port is 5 V only** (no data lines, no PHY) — it cannot be made OTG. The
+  OTG port is the only UDC and *does* power the board, but **only with a USB-A→USB-C cable**:
+  both CC pins are tied to GND, so a C-to-C supply never brings up 5 V. The car's port is USB-A.
+- The archive mount gate refuses a path that is not a mount point. `XPENG_ARCHIVE_REQUIRE_MOUNT`
+  defaults to **1**; set 0 only for fixtures that use a plain directory.
+- **Never rewrite a deployed script in place while it is running.** `bash` reads a
+  script incrementally by byte offset, so `tee`-ing a longer `/usr/local/bin/xpeng-archive.sh`
+  over a live lane desynchronises the parser: the run dies hours later with
+  `syntax error near unexpected token` on a random line (cost: one 5-hour copy).
+  Deploy to `/usr/local/bin/x.script.new` then `mv -f` — an atomic replace leaves
+  the running process reading the old inode.
 
 ## Gotchas
 

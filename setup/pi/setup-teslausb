@@ -914,7 +914,10 @@ done
 # Update config.txt if needed
 if [ -f "$PICONFIG_PATH" ]
 then
-  if ! grep -q 'dtoverlay=dwc2$' "$PICONFIG_PATH"
+  # Match the combined form too: tools/xpeng-prepare-boot.sh writes
+  # 'dtoverlay=dwc2,dr_mode=peripheral', which the old exact match missed -
+  # that appended a bare 'dtoverlay=dwc2' (overriding dr_mode) and rebooted.
+  if ! grep -qE 'dtoverlay=dwc2([,=]|$)' "$PICONFIG_PATH"
   then
     echo -e "dtoverlay=dwc2\n" >> "$PICONFIG_PATH"
     setup_progress "rebooting to apply dwc2 overlay change"

@@ -27,15 +27,15 @@ modprobe libcomposite
 mkdir -p "$gadget_root/configs/$cfg.1"
 
 # common setup
-echo 0x1d6b > "$gadget_root/idVendor"  # Linux Foundation
-echo 0x0104 > "$gadget_root/idProduct" # Composite Gadget
+echo "${XPENG_GADGET_VID:-0x0525}" > "$gadget_root/idVendor"  # NetChip: what g_mass_storage presents
+echo "${XPENG_GADGET_PID:-0xa4a5}" > "$gadget_root/idProduct" # Pocketbook; matches g_mass_storage
 echo 0x0100 > "$gadget_root/bcdDevice" # v1.0.0
 echo 0x0200 > "$gadget_root/bcdUSB"    # USB 2.0
 mkdir -p "$gadget_root/strings/$lang"
 mkdir -p "$gadget_root/configs/$cfg.1/strings/$lang"
 echo "TeslaUSB-$(sha256sum < /etc/machine-id | awk '{print $1}')" > "$gadget_root/strings/$lang/serialnumber"
-echo TeslaUSB > "$gadget_root/strings/$lang/manufacturer"
-echo "TeslaUSB Composite Gadget" > "$gadget_root/strings/$lang/product"
+echo "${XPENG_GADGET_MANUFACTURER:-Linux}" > "$gadget_root/strings/$lang/manufacturer"
+echo "${XPENG_GADGET_PRODUCT:-Mass Storage Gadget}" > "$gadget_root/strings/$lang/product"
 echo "TeslaUSB Config" > "$gadget_root/configs/$cfg.1/strings/$lang/configuration"
 
 # A bare Raspberry Pi 4 or 5 can peak at at over 1 A during boot, but idles around 500 mA.

@@ -80,6 +80,9 @@ function lane_env {
   export XPENG_INDEX_FILE="$WORK/index.txt"
   export XPENG_ARCHIVE_SUBDIR="xpengusb"
   export XPENG_MIN_AGE=60
+  # the fixture archive is a plain directory, not a mount point;
+  # the strict "refuse an unmounted archive" path has its own test
+  export XPENG_ARCHIVE_REQUIRE_MOUNT=0
   XPENG_NETWORK_STATE_SCRIPT="$NET"
   export XPENG_NETWORK_STATE_SCRIPT
 }
@@ -341,7 +344,7 @@ section "unmounted archive refuses to touch the drive"
 reset_fixture
 lane_env
 if XPENG_FORCE_STATE=home XPENG_IDLE_OK=1 XPENG_NORMAL_SYNC=home \
-     XPENG_ARCHIVE_MOUNT="$WORK/not-mounted" bash "$ARCHIVE" normal 2> "$WORK/log13"; then
+     XPENG_ARCHIVE_REQUIRE_MOUNT=1 XPENG_ARCHIVE_MOUNT="$WORK/not-mounted" bash "$ARCHIVE" normal 2> "$WORK/log13"; then
   bad "should have failed with no archive"
 else
   ok "fails closed when the archive is missing"

@@ -1,0 +1,22 @@
+[Unit]
+Description=XPENG OBD-II to MQTT bridge (car Pi)
+Documentation=https://github.com/stevelea/XpengUSB
+After=bluetooth.target network-online.target tailscaled.service
+Wants=network-online.target bluetooth.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+# The Veepeak is dual-mode (LE UART + Classic SPP) and calls itself an audio
+# headset, so BlueZ tries a Classic connection first and dies with
+# br-connection-profile-unavailable. LE-only is the fix; it must happen with the
+# controller powered down, hence the power cycle.
+ExecStartPre=/bin/sh -c 'timeout 10 btmgmt --index 0 power off || true; timeout 5 btmgmt --index 0 bredr off || true; sleep 1; timeout 10 btmgmt --index 0 power on || true'
+ExecStart=/usr/bin/python3 /opt/xpeng-obd/agent.py --config /etc/xpeng-obd.conf
+Restart=always
+RestartSec=30
+# The car powers the board, so a shutdown while the car is off is normal.
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target
