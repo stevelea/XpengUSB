@@ -240,6 +240,111 @@ def human_age(ts):
     return "%d d ago" % (delta // 86400)
 
 
+
+def obd_conf_values():
+    values = {}
+    try:
+        with open(OBD_CONF, encoding="utf-8") as fh:
+            for line in fh:
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    key, val = line.split("=", 1)
+                    values[key.strip()] = val.strip()
+    except FileNotFoundError:
+        pass
+    return values
+
+
+def bluetooth_status():
+    """Controller up, the configured adapter, and whether it is linked."""
+    rc, out = run(["hciconfig", "hci0"], timeout=5)
+    out = scrub(out)
+    state = "up" if "UP RUNNING" in out else ("down" if out else "no hci0")
+    adapter = obd_adapter()
+    linked = None
+    name = ""
+    if adapter:
+        rc, info = run(["bluetoothctl", "info", adapter], timeout=8)
+        info = scrub(info)
+        linked = "Connected: yes" in info
+        m = re.search(r"Name: (.+)", info)
+        if m:
+            name = m.group(1).strip()
+    return {"controller": state, "adapter": adapter, "linked": linked, "name": name,
+            "agent": obd_service()}
+
+
+def mqtt_status():
+    """Actually talk to the broker: connect, then read the retained availability."""
+    conf = obd_conf_values()
+    host = conf.get("MQTT_HOST", "")
+    try:
+        port = int(conf.get("MQTT_PORT", "1883"))
+    except ValueError:
+        port = 1883
+    if not host:
+        return {"connected": None, "note": "MQTT_HOST not configured"}
+    try:
+        import paho.mqtt.client as paho
+    except ImportError:
+        return {"connected": None, "note": "paho-mqtt not installed"}
+    topics = ["xpeng/obd/available"]
+    prefix = conf.get("ARCHIVE_TOPIC_PREFIX", "xpeng/archiver")
+    topics.append("%s/available" % prefix)
+    seen = {}
+    result = {"connected": False, "note": ""}
+
+    def on_connect(client, userdata, flags, rc, *args):
+        result["connected"] = rc == 0
+        if rc != 0:
+            result["note"] = "rc=%s" % rc
+        for topic in topics:
+            client.subscribe(topic)
+
+    def on_message(client, userdata, msg):
+        seen[msg.topic] = msg.payload.decode("utf-8", "replace")[:40]
+
+    client = paho.Client(client_id="xpeng-settings-%s" % secrets.token_hex(3))
+    client.on_connect = on_connect
+    client.on_message = on_message
+    user, password = conf.get("MQTT_USER", ""), conf.get("MQTT_PASS", "")
+    if user:
+        client.username_pw_set(user, password or None)
+    try:
+        client.connect(host, port, 3)
+        client.loop_start()
+        deadline = time.time() + 3.0
+        while time.time() < deadline and not seen:
+            time.sleep(0.1)
+    except Exception as exc:
+        result["note"] = str(exc)[:60]
+    finally:
+        try:
+            client.loop_stop()
+            client.disconnect()
+        except Exception:
+            pass
+    result["host"] = "%s:%d" % (host, port)
+    result["obd"] = seen.get("xpeng/obd/available")
+    result["archiver"] = seen.get("%s/available" % prefix)
+    return result
+
+
+def tailscale_status():
+    rc, out = run(["tailscale", "status", "--json"], timeout=8)
+    if rc != 0 or not out.strip():
+        return {"state": "not installed" if rc != 0 else "unknown", "ip": None, "online": None}
+    try:
+        data = json.loads(out)
+    except ValueError:
+        return {"state": "unparseable", "ip": None, "online": None}
+    self_info = data.get("Self") or {}
+    ips = self_info.get("TailscaleIPs") or []
+    return {"state": data.get("BackendState", "unknown"),
+            "ip": ips[0] if ips else None,
+            "online": self_info.get("Online")}
+
+
 def read_status():
     try:
         with open(STATUS_FILE, encoding="utf-8") as fh:
@@ -362,6 +467,36 @@ def status_page():
     row("Network", "%s, %s" % (esc(wifi.get("ssid") or "not associated"),
                               esc(wifi.get("ip_address") or "no address")),
         "gadget %s" % esc(facts.get("udc_state") or "unknown"))
+    bt = bluetooth_status()
+    if bt["adapter"]:
+        linked = ("linked" if bt["linked"] else
+                  ("not linked" if bt["linked"] is False else "unknown"))
+        row("Bluetooth", "hci0 %s, %s %s (%s), agent %s"
+            % (esc(bt["controller"]), esc(bt["adapter"]), esc(linked),
+               esc(bt["name"] or "no name"), esc(bt["agent"])),
+            "the adapter only answers when the car is awake")
+    else:
+        row("Bluetooth", "hci0 %s" % esc(bt["controller"]), "no OBD adapter configured")
+
+    mq = mqtt_status()
+    if mq["connected"] is True:
+        row("MQTT", '<span class="ok">connected</span> to %s' % esc(mq.get("host", "")),
+            "OBD availability: %s, archiver: %s"
+            % (esc(mq.get("obd") or "not retained"),
+               esc(mq.get("archiver") or "not retained")))
+    elif mq["connected"] is False:
+        row("MQTT", '<span class="bad">not connected</span>', esc(mq.get("host", "")) + " " + esc(mq.get("note", "")))
+    else:
+        row("MQTT", '<span class="warn">unknown</span>', esc(mq.get("note", "")))
+
+    ts = tailscale_status()
+    if ts["state"] in ("Running", "Starting"):
+        row("Tailscale", '<span class="ok">%s</span> %s' % (esc(ts["state"]), esc(ts["ip"] or "")),
+            "online" if ts["online"] else "the node is not online yet")
+    else:
+        row("Tailscale", '<span class="warn">%s</span>' % esc(ts["state"]),
+            "approve the node in the admin console: tailscale status prints a login URL")
+
     if facts.get("uptime") is not None:
         up = facts["uptime"]
         row("Board", "up %dd %dh %dm, load %s, mem %.0f%%%s"

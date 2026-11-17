@@ -53,6 +53,11 @@ sudo bash install.sh      # on the Pi
   `/var/lib/xpeng/status.json` (written by every lane run), card and NAS usage,
   whether the drive image is mounted read-only, the SSID and address, UDC state,
   uptime/load/memory/temperature. Read-only; no inputs.
+  It also reports **Bluetooth** (hci0 state, whether the configured adapter is
+  actually linked, the agent's state), **MQTT** (a real probe: connect to the
+  broker with the agent's credentials, then read the retained
+  `xpeng/obd/available` and `xpeng/archiver/available`) and **Tailscale**
+  (`tailscale status --json`: backend state and the node's address).
 - `/settings` - the whitelisted `XPENG_*` keys (unchanged behaviour).
 - `/wifi` - list the configured networks, scan for networks in range, and add one
   (SSID, PSK, priority, hidden). The add appends a `network={}` block to
