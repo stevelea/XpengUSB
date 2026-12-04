@@ -24,7 +24,7 @@ import secrets
 import subprocess
 import sys
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
 
 CONF = os.environ.get("XPENG_SETTINGS_CONF", "/root/teslausb_setup_variables.conf")
@@ -461,8 +461,15 @@ def status_page():
     row("Drive image", "%s%s" % (esc(DRIVE_IMAGE),
         (" - mounted read-only at %s" % CAM_MOUNT) if is_mounted(CAM_MOUNT) else " - not mounted"))
     arch = dir_usage(ARCHIVE_MOUNT)
-    row("NAS archive", ("mounted, %s free" % human_gb(arch[1])) if is_mounted(ARCHIVE_MOUNT)
-        else '<span class="warn">not mounted</span>')
+    if not is_mounted(ARCHIVE_MOUNT):
+        row("NAS archive", '<span class="warn">not mounted</span>')
+    elif arch:
+        row("NAS archive", "mounted, %s free" % human_gb(arch[1]))
+    else:
+        # A CIFS mount can answer statvfs with an error while still mounted
+        # (the NAS was seen doing this); reporting "unknown" beats crashing the
+        # page, which is what a None dereference here used to do.
+        row("NAS archive", '<span class="warn">mounted, usage unavailable</span>')
 
     row("Network", "%s, %s" % (esc(wifi.get("ssid") or "not associated"),
                               esc(wifi.get("ip_address") or "no address")),
@@ -961,4 +968,7 @@ if __name__ == "__main__":
         print("conf:", CONF, "fields:", len(FIELDS), "wpa:", WPA_CONF)
         sys.exit(0)
     print("xpeng-settings on %s:%d, conf %s" % (BIND, PORT, CONF), file=sys.stderr)
-    HTTPServer((BIND, PORT), Handler).serve_forever()
+    # Threaded: the status page probes Bluetooth, MQTT and Tailscale live, and a
+    # single-threaded server lets one slow request block every other browser
+    # (and fills the listen backlog, so new connections are refused).
+    ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()

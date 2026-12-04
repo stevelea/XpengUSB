@@ -492,6 +492,12 @@ class Agent:
             values["derived:soc_from_capacity"] = remain / full * 100.0
 
     async def run(self) -> None:
+        # Python 3.9: an asyncio.Event created in __init__ binds to the loop that
+        # exists at that moment (none - asyncio.run has not made one yet), and
+        # awaiting it inside the real loop raises "got Future attached to a
+        # different loop". Rebinding here, inside the loop, is a no-op on 3.10+
+        # where the loop parameter was removed.
+        self._stop = asyncio.Event()
         self._index()
         self.connect_mqtt()
         self.publish_discovery()
