@@ -23,6 +23,7 @@ shellcheck --exclude=SC1091 \
            ./run/xpeng-archive.sh \
            ./run/xpeng-network-state.sh \
            ./run/xpeng-lan-pin.sh \
+           ./tools/obd-mqtt/xpeng-bt-leonly.sh \
            ./run/xpeng-cam-mount.sh \
            ./run/xpeng-tz-kernel.sh \
            ./setup/armbian/install-xpeng.sh \

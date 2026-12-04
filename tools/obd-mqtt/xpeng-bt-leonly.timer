@@ -1,0 +1,9 @@
+[Unit]
+Description=XPENGUSB: re-assert Bluetooth LE-only mode
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=2min
+
+[Install]
+WantedBy=timers.target

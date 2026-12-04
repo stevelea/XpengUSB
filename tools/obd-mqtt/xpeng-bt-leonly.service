@@ -1,0 +1,8 @@
+[Unit]
+Description=XPENGUSB: keep the Bluetooth controller in LE-only mode
+After=bluetooth.service
+Wants=bluetooth.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xpeng-bt-leonly.sh
