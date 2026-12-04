@@ -21,6 +21,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import sys
 import time
@@ -549,7 +550,48 @@ def settings_page(values, message="", error=""):
 NETWORK_RE = re.compile(r"network\s*=\s*\{([^}]*)\}", re.S)
 
 
+def nm_active():
+    """True when NetworkManager owns the interfaces (Debian/Radexa vendor image).
+
+    The Armbian image uses systemd-networkd + wpa_supplicant instead, so the page
+    has to drive whichever is present.
+    """
+    if not shutil.which("nmcli"):
+        return False
+    rc, out = run(["systemctl", "is-active", "NetworkManager"], timeout=5)
+    return out.strip() == "active"
+
+
 def read_wifi_networks():
+    if nm_active():
+        return read_wifi_networks_nm()
+    return read_wifi_networks_wpa()
+
+
+def read_wifi_networks_nm():
+    rc, out = run(["nmcli", "-t", "-f", "NAME,TYPE", "connection", "show"], timeout=10)
+    nets = []
+    for line in out.splitlines():
+        if ":" not in line:
+            continue
+        # nmcli calls the type "802-11-wireless"; some versions print "wifi".
+        name, _, kind = line.rpartition(":")
+        if kind not in ("wifi", "802-11-wireless"):
+            continue
+        name = name.replace("\\:", ":")
+        if not name:
+            continue
+        _, ssid_out = run(["nmcli", "-g", "802-11-wireless.ssid", "connection", "show", name], timeout=10)
+        _, prio_out = run(["nmcli", "-g", "connection.autoconnect-priority", "connection", "show", name], timeout=10)
+        _, hid_out = run(["nmcli", "-g", "802-11-wireless.hidden", "connection", "show", name], timeout=10)
+        nets.append({"ssid": ssid_out.strip() or name,
+                     "priority": prio_out.strip() or "0",
+                     "has_psk": True,
+                     "hidden": hid_out.strip() in ("yes", "true")})
+    return nets
+
+
+def read_wifi_networks_wpa():
     try:
         with open(WPA_CONF, encoding="utf-8") as fh:
             text = fh.read()
@@ -611,6 +653,19 @@ def add_wifi_network(ssid, psk, priority="0", hidden=False):
     if hidden:
         block.append('\tscan_ssid=1')
     block.append('}\n')
+    if nm_active():
+        args = ["nmcli", "connection", "add", "type", "wifi",
+                "con-name", ssid, "ifname", WIFI_IFACE, "ssid", ssid,
+                "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", psk,
+                "connection.autoconnect-priority", str(prio)]
+        if hidden:
+            args += ["802-11-wireless.hidden", "yes"]
+        rc, out = run(args, timeout=25)
+        if rc != 0:
+            raise ValueError((out.strip() or "nmcli refused the connection").splitlines()[-1][:120])
+        # Do not force it up: that would drop the link the board is using now.
+        return ssid
+
     text = ""
     try:
         with open(WPA_CONF, encoding="utf-8") as fh:
@@ -681,11 +736,10 @@ def wifi_page(message="", error="", scanned=False):
                      '<h2>Networks in range</h2><p class="sub">scan found nothing - the interface may be down</p>'
 
     body = """
-<p class="sub">A new network is appended to the wpa_supplicant profile and applied
-with <span class="k">reconfigure</span>. A network with a lower priority does not
-disturb the current link, but a <span class="k">reconfigure</span> can blip Wi-Fi
-for a few seconds while it re-associates - harmless, the archiver simply sees no
-network on its next tick.</p>
+<p class="sub">A new network is added to whichever stack this board runs:
+<span class="k">nmcli's</span> NetworkManager profile on the vendor image, or the
+wpa_supplicant profile on Armbian. It connects when the SSID is in range; it does
+not force a switch, so the current link is not disturbed.</p>
 <h2>Configured</h2>%s
 <form method="post" action="/wifi"><table>
 <tr><th>Add a network<div class="k">ssid</div></th>
