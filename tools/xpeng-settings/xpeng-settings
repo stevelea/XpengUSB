@@ -24,6 +24,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs
@@ -128,7 +129,7 @@ def run(cmd, timeout=15):
 def shell_page(title, active, body, message="", error=""):
     nav = ""
     for href, label in (("/", "Status"), ("/settings", "Settings"), ("/wifi", "Wi-Fi"),
-                        ("/obd", "OBD")):
+                        ("/obd", "OBD"), ("/perf", "Perf")):
         cls = ' class="on"' if href == active else ""
         nav += '<a href="%s"%s>%s</a>' % (href, cls, label)
     note = ""
@@ -914,6 +915,223 @@ def ble_controller():
     return "%s %s" % (m.group(1) if m else "hci0", up)
 
 
+
+# ---------------------------------------------------------------------------
+# performance
+# ---------------------------------------------------------------------------
+
+PERF_HISTORY = os.environ.get("XPENG_PERF_HISTORY", "/var/lib/xpeng/perf-history.json")
+PERF_INTERVAL = int(os.environ.get("XPENG_PERF_INTERVAL", "60"))
+PERF_MAX = int(os.environ.get("XPENG_PERF_MAX", "1440"))      # 24 h at one a minute
+_perf_samples = []
+_perf_lock = threading.Lock()
+
+
+def cpu_times():
+    """(total, idle) jiffies from /proc/stat - the delta gives CPU utilisation."""
+    try:
+        with open("/proc/stat") as fh:
+            fields = [int(x) for x in fh.readline().split()[1:]]
+    except (OSError, ValueError, IndexError):
+        return None
+    idle = fields[3] + (fields[4] if len(fields) > 4 else 0)
+    return sum(fields), idle
+
+
+def mem_info():
+    out = {}
+    try:
+        with open("/proc/meminfo") as fh:
+            for line in fh:
+                key, _, rest = line.partition(":")
+                out[key] = int(rest.split()[0])
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def soc_temp():
+    for path in ("/sys/class/thermal/thermal_zone0/temp",
+                 "/sys/class/hwmon/hwmon0/temp1_input"):
+        try:
+            with open(path) as fh:
+                return int(fh.read().strip()) / 1000.0
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def sample_point():
+    mem = mem_info()
+    mem_pct = None
+    if mem.get("MemTotal"):
+        mem_pct = round(100.0 * (1 - mem.get("MemAvailable", 0) / mem["MemTotal"]), 1)
+    free_gb = None
+    try:
+        st = os.statvfs("/")
+        free_gb = round(st.f_bavail * st.f_frsize / 1e9, 1)
+    except OSError:
+        pass
+    return {"ts": int(time.time()),
+            "load": round(os.getloadavg()[0], 2),
+            "mem": mem_pct,
+            "temp": round(soc_temp(), 1) if soc_temp() is not None else None,
+            "free": free_gb}
+
+
+def load_history():
+    try:
+        with open(PERF_HISTORY, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, list):
+            return data[-PERF_MAX:]
+    except (OSError, ValueError):
+        pass
+    return []
+
+
+def save_history(samples):
+    try:
+        os.makedirs(os.path.dirname(PERF_HISTORY), exist_ok=True)
+        tmp = PERF_HISTORY + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(samples, fh)
+        os.replace(tmp, PERF_HISTORY)
+    except OSError:
+        pass
+
+
+def perf_sampler():
+    """Background thread: one point per PERF_INTERVAL, kept for PERF_MAX."""
+    global _perf_samples
+    with _perf_lock:
+        _perf_samples = load_history()
+    prev = cpu_times()
+    first = True
+    while True:
+        if not first:
+            time.sleep(PERF_INTERVAL)
+        first = False
+        cur = cpu_times()
+        point = sample_point()
+        if prev and cur and cur[0] > prev[0]:
+            point["cpu"] = round(100.0 * (1 - (cur[1] - prev[1]) / (cur[0] - prev[0])), 1)
+        prev = cur
+        with _perf_lock:
+            _perf_samples.append(point)
+            del _perf_samples[:-PERF_MAX]
+            snapshot = list(_perf_samples)
+        save_history(snapshot)
+
+
+def top_processes(order="cpu", count=5):
+    flag = "pcpu" if order == "cpu" else "pmem"
+    rc, out = run(["ps", "-eo", "pid=,comm=,pcpu=,pmem=,rss=",
+                   "--sort=-" + flag], timeout=8)
+    rows = []
+    for line in out.splitlines()[:count]:
+        parts = line.split(None, 4)
+        if len(parts) == 5:
+            rows.append({"pid": parts[0], "name": parts[1],
+                         "cpu": parts[2], "mem": parts[3],
+                         "rss_mb": round(int(parts[4]) / 1024.0, 1)})
+    return rows
+
+
+def sparkline(values, width=430, height=56, colour="#7fb3e8"):
+    vals = [v for v in values if v is not None]
+    if len(vals) < 2:
+        return '<span class="h">not enough samples yet</span>'
+    lo, hi = min(vals), max(vals)
+    span = (hi - lo) or 1.0
+    step = width / (len(vals) - 1)
+    points = " ".join("%.1f,%.1f" % (i * step, height - (v - lo) / span * (height - 8) - 4)
+                      for i, v in enumerate(vals))
+    return ('<svg width="%d" height="%d" viewBox="0 0 %d %d" preserveAspectRatio="none">'
+            '<polyline points="%s" fill="none" stroke="%s" stroke-width="1.6"/></svg>'
+            % (width, height, width, height, points, colour))
+
+
+def perf_page():
+    mem = mem_info()
+    load1, load5, load15 = os.getloadavg()
+    uptime_s = 0
+    try:
+        with open("/proc/uptime") as fh:
+            uptime_s = int(float(fh.read().split()[0]))
+    except (OSError, ValueError):
+        pass
+    with _perf_lock:
+        samples = list(_perf_samples)
+
+    def row(label, value, hint=""):
+        return ('<tr><th>%s</th><td class="v">%s%s</td></tr>'
+                % (esc(label), value, '<div class="h">%s</div>' % esc(hint) if hint else ""))
+
+    mem_total_gb = mem.get("MemTotal", 0) / 1048576.0
+    mem_used_gb = (mem.get("MemTotal", 0) - mem.get("MemAvailable", 0)) / 1048576.0
+    mem_pct = 100.0 * mem_used_gb / mem_total_gb if mem_total_gb else 0
+    swap_total = mem.get("SwapTotal", 0)
+    swap_used = swap_total - mem.get("SwapFree", 0)
+
+    rows = [row("Load", "%.2f  %.2f  %.2f" % (load1, load5, load15),
+                "1 / 5 / 15 minute averages, %d CPUs" % (os.cpu_count() or 1)),
+            row("Memory", "%.0f%% - %.1f of %.1f GB" % (mem_pct, mem_used_gb, mem_total_gb)),
+            row("Swap", ("%.0f%% - %d of %d MB" % (100.0 * swap_used / swap_total,
+                                                   swap_used // 1024, swap_total // 1024))
+                if swap_total else "none configured"),
+            row("SoC temperature", ("%.1f C" % soc_temp()) if soc_temp() is not None else "unknown"),
+            row("Uptime", "%dd %dh %dm" % (uptime_s // 86400, (uptime_s % 86400) // 3600,
+                                           (uptime_s % 3600) // 60))]
+
+    def table(title, procs):
+        body = "".join('<tr><td class="v">%s</td><td>%s</td><td class="v">%s%%</td>'
+                       '<td class="v">%s%%</td><td class="v">%s MB</td></tr>'
+                       % (esc(p["pid"]), esc(p["name"]), esc(p["cpu"]), esc(p["mem"]),
+                          esc(p["rss_mb"])) for p in procs)
+        return ('<h2>%s</h2><table><tr><th>PID</th><th>Process</th><th>CPU</th>'
+                '<th>MEM</th><th>RSS</th></tr>%s</table>' % (esc(title), body))
+
+    cpu_rows = table("Top by CPU", top_processes("cpu"))
+    mem_rows = table("Top by memory", top_processes("mem"))
+
+    hist = ""
+    if samples:
+        def series(key):
+            return [s.get(key) for s in samples]
+
+        def stats(key):
+            vals = [v for v in series(key) if v is not None]
+            if not vals:
+                return ""
+            return "min %.1f  avg %.1f  max %.1f" % (min(vals), sum(vals) / len(vals), max(vals))
+
+        span = ""
+        if len(samples) > 1:
+            minutes = (samples[-1]["ts"] - samples[0]["ts"]) / 60.0
+            span = "%d samples over %.0f min" % (len(samples), minutes)
+        hist = ('<h2>History</h2><p class="sub">%s (one sample every %ds, kept for %d)</p>'
+                '<table>'
+                '<tr><th>Load<div class="k">%s</div></th><td>%s</td></tr>'
+                '<tr><th>CPU<div class="k">%s</div></th><td>%s</td></tr>'
+                '<tr><th>Memory %%<div class="k">%s</div></th><td>%s</td></tr>'
+                '<tr><th>Temperature<div class="k">%s</div></th><td>%s</td></tr>'
+                '</table>'
+                % (esc(span), PERF_INTERVAL, PERF_MAX,
+                   esc(stats("load")), sparkline(series("load")),
+                   esc(stats("cpu")), sparkline(series("cpu"), colour="#7fcf9b"),
+                   esc(stats("mem")), sparkline(series("mem"), colour="#e8c07f"),
+                   esc(stats("temp")), sparkline(series("temp"), colour="#e88f7f")))
+    else:
+        hist = ('<h2>History</h2><p class="sub">no samples yet - the sampler writes one '
+                'every %ds</p>' % PERF_INTERVAL)
+
+    body = ('<p class="sub">Live load, process table and a rolling history kept by this '
+            'page itself (no sysstat needed).</p>'
+            '<table>%s</table>%s%s%s' % ("".join(rows), cpu_rows, mem_rows, hist))
+    return shell_page("Performance", "/perf", body)
+
+
 class Handler(BaseHTTPRequestHandler):
     user, password = credentials()
 
@@ -959,6 +1177,8 @@ class Handler(BaseHTTPRequestHandler):
             self.respond(wifi_page(scanned="scan=" in query))
         elif path == "/obd":
             self.respond(obd_page(scanned="scan=" in query))
+        elif path == "/perf":
+            self.respond(perf_page())
         else:
             self.respond(shell_page("Not found", "", '<p class="sub">No such page.</p>'), 404)
 
@@ -1025,4 +1245,5 @@ if __name__ == "__main__":
     # Threaded: the status page probes Bluetooth, MQTT and Tailscale live, and a
     # single-threaded server lets one slow request block every other browser
     # (and fills the listen backlog, so new connections are refused).
+    threading.Thread(target=perf_sampler, name="perf-sampler", daemon=True).start()
     ThreadingHTTPServer((BIND, PORT), Handler).serve_forever()
