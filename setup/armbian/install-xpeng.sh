@@ -39,8 +39,15 @@ log "board: $(tr -d '\0' < /proc/device-tree/model 2>/dev/null || echo unknown)"
 log "repo:  $REPO"
 
 # --- 1. the hardware must actually be able to present a drive -----------------
-if ! findmnt -o TARGET -n configfs > /dev/null; then
-  die "configfs is not mounted - no USB gadget on this board"
+# Check the mount point by path: a vendor /etc/fstab usually mounts configfs
+# with the source "none", so matching on the source name ("configfs") misses it.
+CONFIGFS=/sys/kernel/config
+if ! findmnt -n -o TARGET "$CONFIGFS" > /dev/null 2>&1; then
+  modprobe configfs 2>/dev/null || true
+  mount -t configfs none "$CONFIGFS" 2>/dev/null || true
+fi
+if ! findmnt -n -o TARGET "$CONFIGFS" > /dev/null 2>&1; then
+  die "configfs is not mounted at $CONFIGFS - no USB gadget on this board"
 fi
 udc=""
 for candidate in /sys/class/udc/*; do

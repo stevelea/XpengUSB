@@ -119,7 +119,15 @@ function status_emit () {
   printf '{"state":"%s","lane":"%s","ts":%s,"pending":%s,"copied":%s,"verified":%s,"deleted":%s,"failed":%s,"drive_clips":%s,"drive_free_mb":%s,"index":%s}\n' \
     "$STATUS_STATE" "$LANE" "$(date +%s)" "$PENDING" "$COPIED" "$VERIFIED_N" \
     "$DELETED_N" "$BAD_N" "$DRIVE_CLIPS" "$DRIVE_FREE_MB" "$INDEX_N" \
-    > "$STATUS_FILE.tmp" 2>/dev/null && mv -f "$STATUS_FILE.tmp" "$STATUS_FILE" 2>/dev/null
+    > "$STATUS_FILE.tmp" 2>/dev/null && mv -f "$STATUS_FILE.tmp" "$STATUS_FILE.$LANE.json" 2>/dev/null
+  # status.json is the normal lane's view. The emergency lane runs every two
+  # minutes and used to overwrite it with drive_clips 0 / drive_free_mb 0,
+  # which is what made the dashboard claim "nothing to archive" while the
+  # normal lane had a full drive in front of it.
+  if [ "$LANE" = "normal" ]; then
+    cp -f "$STATUS_FILE.$LANE.json" "$STATUS_FILE.tmp" 2>/dev/null \
+      && mv -f "$STATUS_FILE.tmp" "$STATUS_FILE" 2>/dev/null
+  fi
   return 0
 }
 
@@ -210,7 +218,7 @@ for d in "$SRC_ROOT"/*/; do
   case " $LANE_DIRS $NORMAL_DIR " in
     *" $name "*) continue ;;
   esac
-  n="$(find "$d" -maxdepth 2 -type f \( -name '*.mp4' -o -name '*.MP4' \) 2>/dev/null | wc -l | tr -d ' ')"
+  n="$(find "$d" -maxdepth 2 -type f \( -name '*.mp4' -o -name '*.MP4' \) ! -name '._*' 2>/dev/null | wc -l | tr -d ' ')"
   if [ "${n:-0}" -gt 0 ]; then
     log "NOTE: folder '$name' holds $n clip(s) but is not one this archiver reads - add it to XPENG_EXTRA_DIRS to archive it"
   fi
@@ -244,6 +252,29 @@ function view_wanted {
 
 TMPDIR_RUN="$(mktemp -d "${TMPDIR:-/tmp}/xpeng.XXXXXX")"
 trap 'rm -rf "$TMPDIR_RUN"' EXIT
+
+# The car writes to the image through the gadget while this runs, and the vfat
+# driver caches directory blocks: a mount made at boot keeps showing the
+# directory as it was then. Measured on the Orange Pi Zero 2W - the lane scanned
+# 14 files and reported 63.8 GB free while the image actually held 52 clips and
+# 62.4 GB free, so every pass concluded "nothing new". Re-mount the view first.
+function refresh_source_view () {
+  [ "${XPENG_REFRESH_SOURCE:-1}" = "1" ] || return 0
+  local helper="${XPENG_CAM_MOUNT_HELPER:-/usr/local/sbin/xpeng-cam-mount}"
+  if [ -x "$helper" ] && is_mountpoint "$SRC_ROOT"; then
+    "$helper" umount > /dev/null 2>&1 || true
+    "$helper" mount > /dev/null 2>&1 || true
+    log "refreshed the read-only view of $SRC_ROOT"
+  else
+    sync 2>/dev/null || true
+    if [ -w /proc/sys/vm/drop_caches ]; then
+      echo 3 > /proc/sys/vm/drop_caches 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+
+refresh_source_view
 
 # ---------------------------------------------------------------------------
 # Candidates: settled clips that are not already in the index.
@@ -287,7 +318,7 @@ for d in $LANE_DIRS; do
     fi
 
     printf '%s/%s\n' "$d" "$base" >> "$ONCARD"
-  done < <(find "$SRC_ROOT/$d" -type f \( -name '*.mp4' -o -name '*.MP4' \) -print0 2>/dev/null)
+  done < <(find "$SRC_ROOT/$d" -type f \( -name '*.mp4' -o -name '*.MP4' \) ! -name '._*' -print0 2>/dev/null)
 done
 
 CAND="$TMPDIR_RUN/candidates"
@@ -478,7 +509,7 @@ if [ "$RETENTION_DAYS" -gt 0 ] && [ -d "$ARCHIVE_ROOT/$SUBDIR" ]; then
       if [ "$(mtime_of "$f")" -lt "$cutoff" ]; then
         rm -f "$f" && pruned=$(( pruned + 1 ))
       fi
-    done < <(find "$d" -type f \( -name '*.mp4' -o -name '*.MP4' \) -print0 2>/dev/null)
+    done < <(find "$d" -type f \( -name '*.mp4' -o -name '*.MP4' \) ! -name '._*' -print0 2>/dev/null)
   done
   [ "$pruned" -gt 0 ] && log "retention: pruned $pruned clip(s) older than ${RETENTION_DAYS} days"
 fi
