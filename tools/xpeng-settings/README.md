@@ -6,7 +6,7 @@ A single-page settings form for the car Pi, and the retirement of nginx on it.
 
 The archive viewer used to run on the Pi. It wedged a 430 MB Zero W once, because
 serving video from a CIFS mount is not a job for that board. The viewer now lives
-on the Frigate host as the `xpeng-viewer` container (`http://192.168.1.202:8090`),
+on the Frigate host as the `xpeng-viewer` container (`http://192.0.2.20:8090`),
 reading the same NAS archive over NFS.
 
 What is left for the Pi is the thing only the Pi can do: **change its own
@@ -60,9 +60,13 @@ sudo bash install.sh      # on the Pi
   (`tailscale status --json`: backend state and the node's address).
 - `/settings` - the whitelisted `XPENG_*` keys (unchanged behaviour).
 - `/wifi` - list the configured networks, scan for networks in range, and add one
-  (SSID, PSK, priority, hidden). The add appends a `network={}` block to
-  `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf` (mode 600) and applies it with
-  `wpa_cli reconfigure`; a `reconfigure` can blip the link for a few seconds.
+  (SSID, PSK, priority, hidden). It drives whichever stack the board runs: with
+  **NetworkManager** active (vendor Debian images) it lists via `nmcli` and adds
+  with `nmcli connection add type wifi … wifi-sec.key-mgmt wpa-psk …`, without
+  bringing the new link up, so the current one is not dropped; otherwise it appends
+  a `network={}` block to `/etc/wpa_supplicant/wpa_supplicant-wlan0.conf` (mode 600)
+  and applies it with `wpa_cli reconfigure` (a `reconfigure` can blip the link for a
+  few seconds).
   SSIDs are rejected for control characters, quotes and backslashes, PSKs must be
   8-63 printable characters or 64 hex, and priorities are range-checked - the page
   never runs a shell and never writes a key it does not own.
@@ -73,3 +77,9 @@ sudo bash install.sh      # on the Pi
   `xpeng-obd`; Pair runs `bluetoothctl pair` + `trust` (ELM327 adapters often
   refuse pairing - bleak connects without it, so Use is usually enough).
   MAC addresses are validated before anything is written.
+- `/perf` - performance: live load/memory/swap/temperature/uptime, the top five
+  processes by CPU and by memory, and a rolling history the page keeps itself -
+  one sample every 60 s, 1440 kept (24 h) in `/var/lib/xpeng/perf-history.json`,
+  with min/avg/max and inline SVG sparklines for load, CPU %, memory % and
+  temperature. No sysstat, no JavaScript, no external assets. Tune with
+  `XPENG_PERF_INTERVAL`, `XPENG_PERF_MAX` and `XPENG_PERF_HISTORY`.

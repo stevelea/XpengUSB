@@ -40,7 +40,7 @@ ARCHIVE_ROOT="${XPENG_ARCHIVE_MOUNT:-/mnt/archive}"
 # Where inside the archive mount the clips go. This is the dashcam viewer's tree:
 # the viewer indexes <root>/XP_DCIM and <root>/XP_EMER_DCIM, and classifies a clip by
 # the folder it came from, so the archiver must land there and nowhere else.
-SUBDIR="${XPENG_ARCHIVE_SUBDIR:-xpg006camera/xpengusb}"
+SUBDIR="${XPENG_ARCHIVE_SUBDIR:-dashcam/xpengusb}"
 EMERGENCY_DIR="${XPENG_EMERGENCY_DIR:-XP_EMER_DCIM}"
 # Extra folders to treat as the emergency lane, space separated. XPENG has been
 # seen writing only XP_DCIM and XP_EMER_DCIM, but XGuard (the parking guard /

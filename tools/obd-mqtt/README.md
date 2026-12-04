@@ -94,8 +94,17 @@ integration showed; values are filtered to 1–5 V, so padding never publishes.
 ## Gotchas
 
 * **BR/EDR must be off.** The adapter is dual-mode; BlueZ tries Classic first and
-  fails with `br-connection-profile-unavailable`. The service does
-  `btmgmt power off; btmgmt bredr off; btmgmt power on` in `ExecStartPre`.
+  fails with `br-connection-profile-unavailable`, or with
+  `[org.bluez.Error.NotAvailable] Operation currently not available`. The service
+  does `btmgmt power off; btmgmt bredr off; btmgmt power on` in `ExecStartPre`, and
+  **it must find `hci0` first** — otherwise `bluetoothd` powers the controller
+  afterwards with BR/EDR enabled and the fix is lost. The unit waits up to 20 s for
+  `hci0` and is ordered after `bluetooth.service`; check with
+  `btmgmt --index 0 info` (want `powered le secure-conn`, no `br/edr`).
+* **Python 3.9 and `asyncio` primitives.** On bullseye (the vendor BSP image),
+  an `Event`/`Lock` created in `__init__` binds to no loop and dies inside
+  `asyncio.run()` with *"got Future attached to a different loop"* — create them
+  inside the coroutine instead (`agent.py` and `xpeng_obd/elm.py` both do).
 * **The adapter only advertises while the car is awake.** If `ATI` does not
   answer, nothing is wrong with the link — the car is off. The agent publishes
   `offline`, drops the GATT link and retries every `RETRY_INTERVAL`.

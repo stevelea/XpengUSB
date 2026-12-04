@@ -1,10 +1,10 @@
 # XPENG OBD-II -> MQTT bridge (car Pi) - copy to /etc/xpeng-obd.conf
 # The adapter is the Veepeak OBDCheck BLE already used by the ha_odb integration.
-OBD_ADAPTER=8C:DE:52:DE:FA:CF
+OBD_ADAPTER=AA:BB:CC:DD:EE:FF
 
 # Home Assistant's Mosquitto add-on. Reachable both on the LAN and over the
-# tailnet (the Pi accepts 192.168.1.0/24 through ha-1 when it is away).
-MQTT_HOST=192.168.1.88
+# tailnet (the Pi accepts 192.0.2.0/24 through ha-1 when it is away).
+MQTT_HOST=192.0.2.30
 MQTT_PORT=1883
 MQTT_USER=
 MQTT_PASS=
@@ -31,5 +31,5 @@ INCLUDE_CELL_PIDS=1
 # If the integration is ever re-enabled, set this to 1: otherwise the two
 # compete for the link and each looks broken while the other holds it.
 OBD_ONLY_AWAY=0
-HOME_SSID=thehome24
+HOME_SSID=home-network
 LOG_LEVEL=INFO

@@ -1,8 +1,12 @@
 # XpengUSB
 
-A Raspberry Pi that presents itself to an **XPENG** as a USB drive, copies the car's dashcam
-clips to a NAS, and keeps the car's card clear — with the car's own drive still working
-normally.
+A small ARM board that presents itself to an **XPENG** as a USB drive, copies the car's
+dashcam clips to a NAS, and keeps the car's card clear — with the car's own drive still
+working normally.
+
+**Boards:** Raspberry Pi Zero W/2W, Orange Pi Zero 2W (Armbian), and the **Radxa Cubie A5E**
+(Allwinner A527, vendor Debian 11) which is the current car board — see
+[`doc/A5E.md`](doc/A5E.md) for its bring-up, including why it needs the vendor kernel.
 
 **Fork of [TeslaUSB](https://github.com/marcone/teslausb)** (MIT, © 2018 cimryan). The USB
 gadget, the archiving loop and the install machinery are TeslaUSB's; the XPENG clip layout,
@@ -26,7 +30,11 @@ Verified on a real car on **2026-11-08** (Pi Zero W rev 1.1, 256 GB card):
 | Settings page on the Pi (port 8081) | ✅ installed and used |
 | Delete-from-drive / retention logic | ✅ unit-tested (45 assertions) |
 | Unattended scheduling | ❌ **not built yet** — archiving is run on demand |
-| Drive image larger than 64 GiB | ❌ untested on a car |
+| Drive image larger than 64 GiB | ✅ 160 GiB image, recording in the car |
+| Two volumes on one USB port (dashcam + music) | ✅ recorder uses LUN 0, the head unit plays LUN 1, both at once |
+| OBD-II → MQTT bridge reading the car over BLE | ✅ 30/30 PIDs, Home Assistant discovery |
+| Off-site access (Tailscale) | ✅ SSH and the web UI over the tailnet |
+| Performance page with history (top processes, load/memory/temp) | ✅ (A5E) |
 | XGuard (parking guard) footage | ❌ never seen on a stick; may live in internal storage |
 
 Details, measurements and the failures behind them: [`doc/XpengPort.md`](doc/XpengPort.md).
@@ -159,6 +167,8 @@ With `XPENG_MODE` unset the Tesla code path is unchanged.
 
 ## Documentation
 
+- [`doc/A5E.md`](doc/A5E.md) — the A5E bring-up: vendor kernel requirement, SPI boot chain,
+  dual-LUN drive layout, bullseye/Python 3.9 notes.
 - [`doc/XpengPort.md`](doc/XpengPort.md) — the design record: measured clip layout, the
   Tailscale subnet-route trap, FAT/wall-clock handling, Frigate integration, retention.
   **Read this first.**

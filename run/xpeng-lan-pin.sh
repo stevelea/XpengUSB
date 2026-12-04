@@ -3,7 +3,7 @@
 # xpeng-lan-pin.sh - keep the archive host on the LAN when we are on the LAN.
 #
 # Why this exists: with Tailscale `--accept-routes` on, an approved subnet route
-# for 192.168.1.0/24 is installed into table 52, and Tailscale's ip rule makes
+# for 192.0.2.0/24 is installed into table 52, and Tailscale's ip rule makes
 # table 52 win over the main table. At home that sends NAS traffic through the
 # tailnet and back down the same LAN - a hairpin through whichever node
 # advertises the route. Measured on a Pi Zero W: reaching the NAS took >2 s per
@@ -16,18 +16,18 @@
 # Called by a timer; also safe to run by hand. Idempotent.
 #
 # Environment:
-#   XPENG_ARCHIVE_HOST   default 192.168.1.235
+#   XPENG_ARCHIVE_HOST   default 192.0.2.10
 #   XPENG_LAN_IFACE      default wlan0
-#   XPENG_LAN_GATEWAY    default 192.168.1.1
+#   XPENG_LAN_GATEWAY    default 192.0.2.1
 #   XPENG_LAN_PIN_FORCE  set to "lan" or "away" to force a branch (testing)
 
 CONF_FILE="${XPENG_CONF:-/root/teslausb_setup_variables.conf}"
 # shellcheck disable=SC1090  # the config location is a runtime choice
 if [ -r "$CONF_FILE" ]; then . "$CONF_FILE"; fi
 
-HOST="${XPENG_ARCHIVE_HOST:-192.168.1.235}"
+HOST="${XPENG_ARCHIVE_HOST:-192.0.2.10}"
 IFACE="${XPENG_LAN_IFACE:-wlan0}"
-GATEWAY="${XPENG_LAN_GATEWAY:-192.168.1.1}"
+GATEWAY="${XPENG_LAN_GATEWAY:-192.0.2.1}"
 TABLE=52
 FORCE="${XPENG_LAN_PIN_FORCE:-}"
 

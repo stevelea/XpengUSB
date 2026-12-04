@@ -9,10 +9,10 @@ rclone), optionally over Tailscale, and deletes them only after a verified uploa
 the archive lands on the NAS and verifies, and the clips are browsable in a dashcam viewer.
 Frigate live view is optional and works. Scheduling is **not** automated yet.
 
-**Board since 2026-11-17: Orange Pi Zero 2W (H618)** — hostname `opixpeng`, 192.168.1.152,
+**Board since 2026-11-17: Orange Pi Zero 2W (H618)** — hostname `xpeng-board`, 192.0.2.50,
 Armbian 26.11 trixie / kernel 6.18.63, installed by `setup/armbian/install-xpeng.sh`.
 The Pi Zero W card was reflashed for it after rescuing 303 unarchived clips. Reach it with
-`ssh opixpeng` — that entry ProxyJumps via the wired `orangepi` box because this Mac's Wi-Fi
+`ssh xpeng-board` — that entry ProxyJumps via the wired `lan-jump` box because this Mac's Wi-Fi
 cannot ARP Wi-Fi clients.
 
 **Branch `main` holds the first implementation:** `run/xpeng-{loop,archive,network-state}.sh`
@@ -98,6 +98,19 @@ the hardware verdicts.
 - `/backingfiles` must be XFS (`reflink`) for upstream snapshots; XPENG does not need it
   but `create-backingfiles*.sh` still expects it.
 - `USE_EXFAT=true` is required for a `CAM_SIZE` above 32 G.
+- **A read-only vfat mount of the drive image goes stale.** The car writes through the
+  gadget; the mounted view keeps the directory as it was at mount time. Measured on the
+  Zero 2W: the lane scanned 14 files while the image held 52, and every pass concluded
+  "nothing new". `xpeng-archive.sh` now re-mounts via `xpeng-cam-mount` at the start of
+  each pass (`refresh_source_view`); the log line is `refreshed the read-only view of …`.
+- **`status.json` is the normal lane's view only.** The emergency lane runs every 120 s
+  and used to overwrite it with `drive_clips 0`; per-lane files are now written
+  (`status-<lane>.json`) and only the normal lane updates `status.json`, which the card
+  and the settings page read.
+- **Power loss leaves the FAT dirty**, and a dirty volume is silently ignored by the car
+  (zero clips, no error). `xpeng-fsck.service` runs `fsck.fat -a` before the gadget binds
+  on every boot. Truncated 0-byte clips are normal after a cut and are skipped by the
+  settle/empty test.
 - `tailscaled` state must be moved into `/mutable` or the node re-auths every boot
   (the root filesystem is read-only) — same treatment as `/var/lib/NetworkManager`.
 

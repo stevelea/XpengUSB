@@ -71,8 +71,8 @@ DERIVED_ENTITY: dict[str, tuple[str, str | None, str | None, str, int]] = {
 class Config:
     """Runtime settings; defaults are safe for this deployment."""
 
-    adapter: str = "8C:DE:52:DE:FA:CF"
-    mqtt_host: str = "192.168.1.88"
+    adapter: str = "AA:BB:CC:DD:EE:FF"
+    mqtt_host: str = "192.0.2.30"
     mqtt_port: int = 1883
     mqtt_user: str = ""
     mqtt_pass: str = ""
@@ -88,7 +88,7 @@ class Config:
     # integration reaches it through the Bluetooth proxy instead. Stepping
     # aside at home keeps the two from fighting over the adapter.
     only_away: bool = True
-    home_ssid: str = "thehome24"
+    home_ssid: str = "home-network"
     # The archiver writes this file at every phase of a run; see
     # run/xpeng-archive.sh. Published on its own topic prefix and HA device.
     # One topic for "the Pi itself is alive". MQTT allows exactly one will per

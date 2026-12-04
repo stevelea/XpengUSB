@@ -5,6 +5,11 @@ document records what was verified, what maps cleanly onto teslausb, what does n
 design that follows, and what has been built against it.
 Date: 2026-11-08.
 
+Board update: the reference car board is now a **Radxa Cubie A5E** running the
+vendor 5.15 BSP image. The bring-up (vendor-kernel USB gadget requirement, SPI boot
+chain, dual-LUN drive layout, bullseye/Python 3.9 notes) is recorded separately in
+[`A5E.md`](A5E.md).
+
 ---
 
 ## 1. Verdict
@@ -30,7 +35,7 @@ is `REPO=stevelea BRANCH=main` and no changes to the installer.
 
 ## 2. What the car actually writes (verified against the real archive)
 
-Read from `/Volumes/Shared_Drive/xpg006camera` — 10 real stick imports made between
+Read from `/Volumes/nas-share/dashcam` — 10 real stick imports made between
 2026-09-17 and 2026-10-23, whose clips are dated 2026-06-03 to 2026-10-23 (the first
 import was a 4-month backlog):
 
@@ -244,7 +249,7 @@ late.
 
 - Tailnet `<your-tailnet>.ts.net`; `ha-1` = `100.x.y.z` (offers an exit node).
 - **The NAS is not on the tailnet.** There is no UniFi/UNAS node in `tailscale status`.
-- The NAS is `192.168.1.235`, share `Shared_Drive` (from `XpengDVRCopy`'s config).
+- The NAS is `192.0.2.10`, share `nas-share` (from `XpengDVRCopy`'s config).
 - A USB-powered Pixel 7 in the car already runs Tailscale and **hosts a Wi-Fi hotspot**
   (`carphone` workspace) — that hotspot is the obvious internet source for the Pi.
 
@@ -254,9 +259,9 @@ Tailscale on the Pi does **not** by itself make the NAS reachable from the car. 
 ways to fix that, in order of preference:
 
 1. **Advertise the LAN as a subnet route** from an always-on node (`ha-1` is already a
-   routing-capable node): `tailscale up --advertise-routes=192.168.1.0/24`, approve in
+   routing-capable node): `tailscale up --advertise-routes=192.0.2.0/24`, approve in
    the admin console, and run the Pi with `--accept-routes`. Then CIFS to
-   `192.168.1.235` works from anywhere and both lanes share one destination.
+   `192.0.2.10` works from anywhere and both lanes share one destination.
 2. **Archive remotely to Google Drive over rclone** and to the NAS over CIFS at home.
    Two destinations, but zero new infrastructure, and it is the "same Google Drive
    archive" the user originally asked for. rclone only needs HTTPS, so it also works on
@@ -287,11 +292,11 @@ that option 2 is the only one that works on a Pi Zero W.
 Verified on the Pi Zero W (`pixpeng`, `100.x.y.z`) on 2026-11-08, after login and
 `--accept-routes`:
 
-- `ha-1` is `192.168.1.88` — it *is* the Home Assistant box — and it already advertises
-  `192.168.1.0/24` with the route approved (`PrimaryRoutes: ['192.168.1.0/24']`). Nothing
+- `ha-1` is `192.0.2.30` — it *is* the Home Assistant box — and it already advertises
+  `192.0.2.0/24` with the route approved (`PrimaryRoutes: ['192.0.2.0/24']`). Nothing
   needed configuring there.
 - The route forwards: HTTP from HA over the tunnel returned 200 in 155 ms, and
-  `192.168.1.235:445` was reachable through it.
+  `192.0.2.10:445` was reachable through it.
 - **Side effect that matters:** Tailscale installs accepted routes into table 52 and its
   `ip rule` puts that table ahead of main, so once the route is accepted *every*
   `192.168.1.x` destination — the router included — goes Pi → ha-1 → LAN. A hairpin for
@@ -305,25 +310,26 @@ Resulting paths, measured:
 
 | Destination | At home | Away from home |
 |---|---|---|
-| `192.168.1.235` (NAS) | direct LAN, `/32` pin, SMB connect 65–144 ms | tailnet via ha-1 |
+| `192.0.2.10` (NAS) | direct LAN, `/32` pin, SMB connect 65–144 ms | tailnet via ha-1 |
 | other LAN hosts | tailnet via ha-1 | tailnet via ha-1 |
 
-One more observation worth keeping: `gl-be3600` also advertises `192.168.8.0/24`, and
-`--accept-routes` accepts it too. Accepted routes are all-or-nothing on the client; if
-that ever causes trouble it has to be scoped in the tailnet ACLs, not on the Pi.
+One more observation worth keeping: a subnet router in the tailnet also advertises its
+own LAN (here a travel router's `198.51.100.0/24`), and `--accept-routes` accepts it
+too. Accepted routes are all-or-nothing on the client; if that ever causes trouble it
+has to be scoped in the tailnet ACLs, not on the Pi.
 
 ### 7.5 The trap: a node on the LAN that accepts the LAN's own subnet route
 
 This cost hours on 2026-11-08 and is worth stating as a rule.
 
-`ha-1` advertises `192.168.1.0/24`. The Pi sits **inside** that subnet. With
+`ha-1` advertises `192.0.2.0/24`. The Pi sits **inside** that subnet. With
 `--accept-routes` the Pi installed the advertised route into table 52, and Tailscale's
 `ip rule` consults table 52 before main, so **everything** addressed to the LAN - including
 replies to the Mac - went out `tailscale0` instead of `wlan0`:
 
 ```
-ip route get 192.168.1.103
-  192.168.1.103 dev tailscale0 table 52 src 100.x.y.z     <- broken
+ip route get 192.0.2.103
+  192.0.2.103 dev tailscale0 table 52 src 100.x.y.z     <- broken
 ```
 
 The symptoms were misleading in the extreme:
@@ -391,8 +397,8 @@ normal lane:    4 clips  → copied, size-verified, kept on the drive (delete di
 On the NAS, checked independently from a different machine:
 
 ```
-Shared_Drive/xpengusb/2026-11-08_184922/cam/XP_EMER_DCIM/…   28,002,412 + 15,633,160
-Shared_Drive/xpengusb/2026-11-08_184952/cam/XP_DCIM/…        17,678,065 + 14,538,924
+nas-share/xpengusb/2026-11-08_184922/cam/XP_EMER_DCIM/…   28,002,412 + 15,633,160
+nas-share/xpengusb/2026-11-08_184952/cam/XP_DCIM/…        17,678,065 + 14,538,924
                                                                480,980 +    511,448
 ```
 
@@ -411,7 +417,7 @@ The clips are watchable in Frigate as a **camera with no detection and no record
 it costs no disk and adds nothing to the Coral's work.
 
 ```
-/clips on the Pi ──archive──▶ NAS Shared_Drive/xpengusb ──NFS ro──▶ frigate:/mnt/xpeng
+/clips on the Pi ──archive──▶ NAS nas-share/xpengusb ──NFS ro──▶ frigate:/mnt/xpeng
                                                                        │
                         go2rtc exec:/opt/xpeng-stream/play.sh ─────────┘
                         (plays the newest 12 clips, VAAPI H.264 640x360@10)
@@ -464,26 +470,26 @@ Two consequences worth stating: the view shows the **archive**, not the live car
 the archive round trip in between, so it lags by however often the consumer runs; and it
 plays the newest N clips on a loop, so "live" here means "recent footage", not a camera.
 
-Consumer side (frigate host `192.168.1.202`): NFS mount `/mnt/xpeng` (ro, `noauto,nofail`),
+Consumer side (frigate host `192.0.2.20`): NFS mount `/mnt/xpeng` (ro, `noauto,nofail`),
 compose volumes `/opt/xpeng-stream` + `/mnt/xpeng`, the `GO2RTC_ALLOW_ARBITRARY_EXEC` env
 var, and the camera block. Backup of the pre-change config is in `/tmp/config.yml.bak-*`.
-The NAS export had to allow `192.168.1.202`; kernel CIFS from that host is refused
+The NAS export had to allow `192.0.2.20`; kernel CIFS from that host is refused
 (`IPC$ rc=-13`) even though `smbclient` authenticates, which is why NFS is used.
 
 ### 7.9 One archive, one interface: the dashcam viewer on `pantry`
 
 The display interface is the existing **XpengDashcamViewer** at
-`http://192.168.1.109:8965` (host `pantry`), not a viewer of our own. A viewer built for
+`http://192.0.2.109:8965` (host `pantry`), not a viewer of our own. A viewer built for
 the job already knew about `XP_DCIM` and `XP_EMER_DCIM` and labels each clip with the lane
 it came from, so the archiver moved to where that viewer looks instead of the other way
 round. An earlier `xpeng-viewer` container on the Frigate host was **retired** - it was a
 duplicate of a better thing.
 
 ```
-car -> Pi -> NAS Shared_Drive/xpg006camera/xpengusb/{XP_DCIM,XP_EMER_DCIM}/
+car -> Pi -> NAS nas-share/dashcam/xpengusb/{XP_DCIM,XP_EMER_DCIM}/
                                    |
-                                   +-- container "xpeng-dashcam" on pantry (/mnt/xpg006camera -> /footage)
-                                   +-- Frigate live-view cameras (/mnt/xpeng/xpg006camera/xpengusb)
+                                   +-- container "xpeng-dashcam" on pantry (/mnt/dashcam -> /footage)
+                                   +-- Frigate live-view cameras (/mnt/xpeng/dashcam/xpengusb)
 ```
 
 The archive is flat: `XP_DCIM/<clip>` and `XP_EMER_DCIM/<clip>`, next to the historical
@@ -508,7 +514,7 @@ Retiring nginx from the Pi also removed its boot-ordering problem (it had to sta
 `tailscaled` to bind the tailnet address) and freed the memory that wedged it.
 
 The config that matters is the one the container reads:
-`/home/stevelea/xpeng-dashcam/config.json` (bind-mounted to `/app/config.json`), with
+`/srv/xpeng-dashcam/config.json` (bind-mounted to `/app/config.json`), with
 `root: /footage` and `folders: {normaal: XP_DCIM, noodgeval: XP_EMER_DCIM}`.
 
 ### 7.10 Emergency vs XGuard, and why unknown folders are now reported
@@ -589,7 +595,7 @@ is away from home - the case the emergency lane exists for. It is configured as 
 | Connection | SSID | Autoconnect priority |
 |---|---|---|
 | home | (home SSID) | **100** |
-| car hotspot | `Xpeng006` | **-10** |
+| car hotspot | `car-hotspot` | **-10** |
 
 NetworkManager therefore joins home whenever it is in range and only falls back to the car's
 AP otherwise. Both are 600-mode keyfiles; the password is not in this repository.
@@ -827,7 +833,7 @@ one running `XpengDVRCopy`. It is a good **development** target and it cannot be
 **in-car** one. The reason is one line of upstream device tree:
 
 ```dts
-/* arch/arm64/boot/dts/allwinner/sun50i-h6-orangepi-3.dts */
+/* arch/arm64/boot/dts/allwinner/sun50i-h6-lan-jump-3.dts */
 &usb2otg {
     /*
      * This board doesn't have a controllable VBUS even though it
@@ -855,7 +861,7 @@ Everything except the gadget, which is most of the work and all of the subtlety:
 | develop and test both lanes | `XPENG_SOURCE_ROOT` pointed at a directory of clips |
 | test the network gate for real | it has Wi-Fi 5 + gigabit Ethernet, and can join the car hotspot |
 | test Tailscale | arm64, first-class `tailscale0`/`tun` |
-| test the NAS upload path end to end | CIFS to `192.168.1.235`, real archive, real sizes |
+| test the NAS upload path end to end | CIFS to `192.0.2.10`, real archive, real sizes |
 | test verify-then-delete against real footage | point it at a copy of the archive |
 | be a staging box | pull the real stick into it, then push to the NAS |
 

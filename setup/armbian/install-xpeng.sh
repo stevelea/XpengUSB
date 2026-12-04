@@ -113,7 +113,7 @@ export XPENG_EMERGENCY_DIR=XP_EMER_DCIM
 export XPENG_EMERGENCY_SYNC="always"
 export XPENG_NORMAL_SYNC="home"
 export XPENG_HOME_SSID=""
-export XPENG_HOME_HOST=192.168.1.235
+export XPENG_HOME_HOST=192.0.2.10
 export XPENG_ARCHIVE_MOUNT=/mnt/archive
 export XPENG_SOURCE_ROOT=/mnt/cam
 export XPENG_INDEX_FILE=/var/lib/xpeng/archive-index.txt
@@ -128,7 +128,7 @@ export XPENG_RETENTION_DAYS="0"
 export XPENG_DRIVE_RETENTION_DAYS="14"
 export XPENG_DELETE_AFTER_UPLOAD="1"
 export XPENG_EXTRA_DIRS=""
-export XPENG_ARCHIVE_SUBDIR="xpg006camera/xpengusb"
+export XPENG_ARCHIVE_SUBDIR="dashcam/xpengusb"
 CONF_FILE
   chmod 600 "$CONF"
 fi
