@@ -192,6 +192,13 @@ class Elm327:
         there is no bluetooth_proxy here, so the Pi's own controller is used
         directly through bleak.
         """
+        # Python 3.9: Event/Lock created in __init__ bind to the loop that exists at
+        # construction time (none - asyncio.run makes it later), and awaiting them
+        # inside the real loop raises "got Future attached to a different loop".
+        # Rebinding here, inside the loop, is a no-op on 3.10+.
+        self._event = asyncio.Event()
+        self._lock = asyncio.Lock()
+
         from bleak import BleakClient, BleakScanner  # noqa: PLC0415 - optional at import
 
         device = self._device

@@ -1,8 +1,8 @@
 [Unit]
 Description=XPENG OBD-II to MQTT bridge (car Pi)
 Documentation=https://github.com/stevelea/XpengUSB
-After=bluetooth.target network-online.target tailscaled.service
-Wants=network-online.target bluetooth.target
+After=bluetooth.service bluetooth.target network-online.target tailscaled.service
+Wants=network-online.target bluetooth.service bluetooth.target
 
 [Service]
 Type=simple
@@ -11,7 +11,7 @@ Environment=PYTHONUNBUFFERED=1
 # headset, so BlueZ tries a Classic connection first and dies with
 # br-connection-profile-unavailable. LE-only is the fix; it must happen with the
 # controller powered down, hence the power cycle.
-ExecStartPre=/bin/sh -c 'timeout 10 btmgmt --index 0 power off || true; timeout 5 btmgmt --index 0 bredr off || true; sleep 1; timeout 10 btmgmt --index 0 power on || true'
+ExecStartPre=/bin/sh -c 'for _ in $(seq 1 40); do hciconfig hci0 >/dev/null 2>&1 && break; sleep 0.5; done; timeout 10 btmgmt --index 0 power off || true; timeout 5 btmgmt --index 0 bredr off || true; sleep 1; timeout 10 btmgmt --index 0 power on || true'
 ExecStart=/usr/bin/python3 /opt/xpeng-obd/agent.py --config /etc/xpeng-obd.conf
 Restart=always
 RestartSec=30
