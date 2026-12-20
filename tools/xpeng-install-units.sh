@@ -34,6 +34,7 @@ install -m 755 "$REPO/run/xpeng-cam-mount.sh" /usr/local/sbin/xpeng-cam-mount
 install -m 755 "$REPO/run/xpeng-fsck.sh" /usr/local/sbin/xpeng-fsck
 install -m 755 "$REPO/run/xpeng-drive-cleanup.sh" /usr/local/sbin/xpeng-drive-cleanup
 install -m 755 "$REPO/run/xpeng-wifi-home.sh" /usr/local/bin/xpeng-wifi-home
+install -m 755 "$REPO/run/xpeng-lan-pin.sh" /usr/local/sbin/xpeng-lan-pin
 log "scripts installed in /usr/local/sbin and /usr/local/bin"
 
 cat > /etc/systemd/system/xpeng-fsck.service <<'UNIT'
@@ -148,6 +149,30 @@ Unit=xpeng-wifi-home.service
 WantedBy=timers.target
 UNIT
 
+cat > /etc/systemd/system/xpeng-lan-pin.service <<'UNIT'
+[Unit]
+Description=XPENGUSB: keep the archive host on the LAN when it is reachable locally
+After=NetworkManager.service tailscaled.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xpeng-lan-pin
+UNIT
+
+cat > /etc/systemd/system/xpeng-lan-pin.timer <<'UNIT'
+[Unit]
+Description=XPENGUSB: check the archive-host LAN pin every 30 seconds
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=xpeng-lan-pin.service
+
+[Install]
+WantedBy=timers.target
+UNIT
+
 # The archiver reads /mnt/cam, so it must start after the mount exists.
 mkdir -p /etc/systemd/system/teslausb.service.d
 cat > /etc/systemd/system/teslausb.service.d/after-xpeng-cam.conf <<'UNIT'
@@ -157,9 +182,9 @@ Wants=xpeng-cam.service xpeng-tz.service
 UNIT
 
 systemctl daemon-reload
-systemctl enable xpeng-fsck.service xpeng-gadget.service xpeng-cam.service xpeng-tz.service xpeng-wifi-home.timer >/dev/null 2>&1 || true
+systemctl enable xpeng-fsck.service xpeng-gadget.service xpeng-cam.service xpeng-tz.service xpeng-wifi-home.timer xpeng-lan-pin.timer >/dev/null 2>&1 || true
 if [ -x /usr/local/sbin/xpeng-drive-cleanup ]; then
   /usr/local/sbin/xpeng-drive-cleanup --install-timer || log "WARNING: could not install the drive cleanup timer"
 fi
 log "units installed and enabled"
-log "start them with: systemctl start xpeng-fsck xpeng-gadget xpeng-cam xpeng-tz xpeng-wifi-home.timer"
+log "start them with: systemctl start xpeng-fsck xpeng-gadget xpeng-cam xpeng-tz xpeng-wifi-home.timer xpeng-lan-pin.timer"

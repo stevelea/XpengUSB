@@ -5,11 +5,14 @@ Fork of `stevelea/teslausb` (upstream `marcone/teslausb`), being turned into an
 drive, archives `XP_DCIM` / `XP_EMER_DCIM` clips to a NAS (or Google Drive via
 rclone), optionally over Tailscale, and deletes them only after a verified upload.
 
-**Verified in the car** (2026-11-08 on a Pi Zero W; continuously since 2026-12-04 on the
+**Verified in the car** (2026-11-08 on a Pi Zero W; since 2026-12-04 on the
 Cubie A5E): the car records normal and emergency clips to the board, the archive lands on
 the NAS and verifies, and the clips are browsable in a dashcam viewer. Frigate live view is
 optional and works. The archiver runs as `xpeng-loop.service`; the A5E also carries the
-music LUN, the OBD bridge and the Wi-Fi home-switch timer.
+OBD bridge and the Wi-Fi home-switch timer. **Recording gap 2026-12-15 → 12-21:** the
+car's recorder switched from LUN 0 to the music LUN (LUN 1) after a board reboot, so the
+archive saw nothing; the 756 clips on LUN 1 were rescued into the cam image and LUN 1 is
+disabled. See `doc/A5E.md` — a second LUN is not safe to assume.
 
 **Car board since 2026-12-04: Radxa Cubie A5E** (Allwinner A527, 8× A55, 2 GB, Wi-Fi 6,
 vendor Debian 11 kernel 5.15.147-20-aw2501, U-Boot in SPI, root on NVMe) — `doc/A5E.md` is
@@ -48,7 +51,9 @@ hardware verdicts.
   `tools/xpeng-install-units.sh`.
 - `run/xpeng-lan-pin.sh` — with Tailscale `--accept-routes`, table 52 hijacks the whole
   home LAN; this pins the archive host to the local gateway while on the LAN, and removes
-  the pin when away. Runs from a 30 s timer.
+  the pin when away. Runs from `xpeng-lan-pin.timer` (30 s), installed by
+  `tools/xpeng-install-units.sh`. The A5E needs `--accept-routes` on for the
+  away-from-home emergency lane to reach the NAS (fixed 2026-12-21).
 - `run/{cifs,nfs,rsync,rclone,none}_archive/archive-clips.sh` — one small backend each;
   **reuse, do not rewrite**.
 - `run/enable_gadget.sh`, `run/disable_gadget.sh` — USB gadget from `/backingfiles/*.bin`.
@@ -147,6 +152,13 @@ hardware verdicts.
 - **A gadget stop/start is not free**: the car re-enumerated by itself after one (verified
   2026-12-06, recorder resumed within seconds), but the drive is away for the whole copy
   plus the fsync — ~50 s for 928 MB — not "a few seconds".
+- **The car's recorder can move to the other LUN after a gadget restart.** On 2026-12-15
+  it abandoned LUN 0 for the music LUN (LUN 1) and wrote there for days; the archiver only
+  reads LUN 0. Expose one LUN (rename `music_disk.bin` and restart `xpeng-gadget`) unless a
+  coexistence scheme is proven. See `doc/A5E.md`.
+- **The drive cleanup's quiet gate only watches `cam_disk.bin`.** If the music LUN is ever
+  re-enabled, it must also cover `music_disk.bin`, or the 04:00 run can stop the gadget
+  while the car is writing to LUN 1.
 - **Drive deletion is a scheduled job, not an inline lane step** (since 2026-12-19). `run/xpeng-archive.sh` only reads the read-only `/mnt/cam`; `rm` there always failed. `xpeng-drive-cleanup.timer` (daily at `XPENG_CLEANUP_TIME`, default 04:00, editable on the settings page) runs `run/xpeng-drive-cleanup.sh`: waits for the cam image to be quiet (`XPENG_CLEANUP_QUIET_SECONDS`), stops `xpeng-loop`/`xpeng-cam`/`xpeng-gadget`, runs fsck, mounts the image read-write, deletes only index-listed clips older than `XPENG_DRIVE_RETENTION_DAYS`, unmounts, restarts the three services. `XPENG_DELETE_SCHEDULED=1` tells the lanes to skip their old inline deletion; the A5E default config sets it. `xpeng-fsck.service` repairs the dirty FAT before the gadget binds.
 - **Root's D-Bus connections can be exhausted by a leaking client.** The limit is 256 per
   user (compiled into dbus-daemon; commented out in `/usr/share/dbus-1/system.conf`).

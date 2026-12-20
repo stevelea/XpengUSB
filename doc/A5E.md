@@ -104,9 +104,18 @@ losetup -d "$loop"
 systemctl restart xpeng-gadget
 ```
 
-Measured on the XPENG: the recorder uses **LUN 0** and ignores LUN 1, while the
-head unit mounts LUN 1 and plays from it — both at once. A host sees two separate
+Measured on the XPENG (2026-12-04): the recorder used **LUN 0** while the head
+unit mounted LUN 1 and played from it — both at once. A host sees two separate
 disks, so the music volume can be filled from a PC while parked.
+
+**That split is not stable.** After the board rebooted on 2026-12-15 and the
+gadget was restarted, the recorder switched to **LUN 1** and wrote all normal
+clips there for two days (756 clips, 29 GB) while LUN 0 stayed idle. The
+archiver only reads LUN 0, so those clips were invisible until a fresh mount of
+the music image found them. **Do not assume the recorder stays on LUN 0 while a
+second LUN is present.** If the dashcam must be on the cam image, expose only
+LUN 0: `mv /backingfiles/music_disk.bin{,.disabled}` and restart
+`xpeng-gadget` (the gadget script includes each image only if it exists).
 
 To fill it over the network instead, sftp albums into `/srv/music-staging` on the
 board (`~/music-staging` for the `stevelea` user is a symlink to it) and run
@@ -116,8 +125,12 @@ then puts the gadget back — the gadget has to go, because a bound gadget and a
 read-write FAT mount are two writers on the same volume. `--dry-run` shows the
 plan without writing; `--force` skips its "is the car writing?" wait.
 
-If the car's recorder ever objects to the second LUN, remove the file and restart
-the gadget — one line, no other change.
+That is what the A5E does as of 2026-12-21: `music_disk.bin` was renamed to
+`music_disk.bin.disabled` after the recorder was caught writing to LUN 1. The
+756 clips on it were copied into the cam image (size-verified) so the normal
+lane archives them, then the music LUN was removed from the gadget. Re-enabling
+music needs a deliberate coexistence answer (read-only LUN, non-removable flag,
+or a second USB port) — not just restoring the file.
 
 ## Sizing the drive image
 
@@ -199,6 +212,26 @@ local address, then a fresh STUN address) and stayed `online` — the tailnet id
 address do not change with the SSID. SSH over the tailnet survived both switches. The only
 visible hiccup was the control-plane log uploader retrying once (`upload succeeded after
 1 failures and 47s`), which is not the tunnel.
+
+### Away from home: the NAS route (fixed 2026-12-21)
+
+The NAS is not on the tailnet; `ha-1` advertises the home LAN as a subnet route.
+The A5E was set up with `--accept-routes` off (the lesson from the Pi),
+so while away the emergency lane (`XPENG_EMERGENCY_SYNC=always`) could never
+mount `/mnt/archive` — every 120 s it logged *archive /mnt/archive is not
+mounted and cannot be mounted*, and emergency clips had nowhere to go.
+
+Fixed on the A5E with `tailscale set --accept-routes=true` plus the
+`xpeng-lan-pin.timer`: while on the home subnet the timer pins
+`XPENG_HOME_HOST` to the local gateway in table 52, and while away it removes
+the pin so the `ha-1` subnet route takes over. The timer is now installed by
+`tools/xpeng-install-units.sh`; `xpeng-lan-pin.sh` falls back to
+`XPENG_HOME_HOST` for the host and auto-detects the local gateway, so no extra
+config is required. Verified away on 2026-12-21: the home-subnet route was in
+table 52 via `tailscale0`, `/mnt/archive` mounted over the tailnet, and the
+emergency lane completed its cycle. The normal lane still skips on `network=wifi` (policy
+`home`), so normal clips wait for home Wi-Fi rather than uploading over the
+phone hotspot.
 
 ## Software notes for this image
 
