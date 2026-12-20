@@ -11,8 +11,10 @@ the NAS and verifies, and the clips are browsable in a dashcam viewer. Frigate l
 optional and works. The archiver runs as `xpeng-loop.service`; the A5E also carries the
 OBD bridge and the Wi-Fi home-switch timer. **Recording gap 2026-12-15 → 12-21:** the
 car's recorder switched from LUN 0 to the music LUN (LUN 1) after a board reboot, so the
-archive saw nothing; the 756 clips on LUN 1 were rescued into the cam image and LUN 1 is
-disabled. See `doc/A5E.md` — a second LUN is not safe to assume.
+archive saw nothing; the 756 clips on LUN 1 were rescued into the cam image. LUN 1 is
+back **read-only** (`XPENG_MUSIC_RO=1`) as an experiment, with the rescued clips hidden
+under `Music/.rescued-XP_DCIM` on the music image. See `doc/A5E.md` — a second LUN is not
+safe to assume.
 
 **Car board since 2026-12-04: Radxa Cubie A5E** (Allwinner A527, 8× A55, 2 GB, Wi-Fi 6,
 vendor Debian 11 kernel 5.15.147-20-aw2501, U-Boot in SPI, root on NVMe) — `doc/A5E.md` is
@@ -154,8 +156,13 @@ hardware verdicts.
   plus the fsync — ~50 s for 928 MB — not "a few seconds".
 - **The car's recorder can move to the other LUN after a gadget restart.** On 2026-12-15
   it abandoned LUN 0 for the music LUN (LUN 1) and wrote there for days; the archiver only
-  reads LUN 0. Expose one LUN (rename `music_disk.bin` and restart `xpeng-gadget`) unless a
-  coexistence scheme is proven. See `doc/A5E.md`.
+  reads LUN 0. The A5E now exposes LUN 1 **read-only** (`XPENG_MUSIC_RO=1` in the root
+  config) as an experiment: the head unit can still play `Music/`, but the recorder has
+  nowhere to write there. If the recorder still drifts or recording breaks, disable LUN 1
+  again (rename `music_disk.bin` and restart `xpeng-gadget`). See `doc/A5E.md`.
+- **`lun.N/ro` must be set before `lun.N/file`.** Writing `ro` after the backing file is
+  open returns `EBUSY` (`echo: write error: Device or resource busy`) and aborts the gadget
+  start. `run/enable_gadget.sh` sets `ro` first.
 - **The drive cleanup's quiet gate only watches `cam_disk.bin`.** If the music LUN is ever
   re-enabled, it must also cover `music_disk.bin`, or the 04:00 run can stop the gadget
   while the car is writing to LUN 1.

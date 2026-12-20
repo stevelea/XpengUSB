@@ -69,6 +69,13 @@ fi
 if [ -e "/backingfiles/music_disk.bin" ]
 then
   mkdir -p "$gadget_root/functions/mass_storage.0/lun.${lun}"
+  # XPENG: a writable second LUN let the car's recorder move off the cam image
+  # (2026-12-21). Read-only keeps the music playable to the head unit while
+  # leaving the recorder no place to write. Set ro BEFORE opening the backing
+  # file: fsg_store_ro returns EBUSY once the LUN has a file open.
+  if [ "${XPENG_MUSIC_RO:-0}" = "1" ]; then
+    echo 1 > "$gadget_root/functions/mass_storage.0/lun.${lun}/ro"
+  fi
   echo "/backingfiles/music_disk.bin" > "$gadget_root/functions/mass_storage.0/lun.${lun}/file"
   echo "TeslaUSB MUSIC $(du -h /backingfiles/music_disk.bin | awk '{print $1}')" > "$gadget_root/functions/mass_storage.0/lun.${lun}/inquiry_string"
   ((++lun))

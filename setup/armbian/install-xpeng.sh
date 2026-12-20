@@ -130,6 +130,8 @@ export XPENG_RETENTION_DAYS="0"
 export XPENG_DRIVE_RETENTION_DAYS="14"
 export XPENG_DELETE_AFTER_UPLOAD="1"
 export XPENG_DELETE_SCHEDULED="1"
+# Optional: keep the music LUN read-only so the car recorder cannot switch to it.
+# export XPENG_MUSIC_RO=1
 export XPENG_CLEANUP_TIME="04:00"
 export XPENG_CLEANUP_QUIET_SECONDS="300"
 export XPENG_CLEANUP_WAIT_SECONDS="300"
