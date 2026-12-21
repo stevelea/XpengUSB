@@ -139,6 +139,12 @@ hardware verdicts.
   Zero 2W: the lane scanned 14 files while the image held 52, and every pass concluded
   "nothing new". `xpeng-archive.sh` now re-mounts via `xpeng-cam-mount` at the start of
   each pass (`refresh_source_view`); the log line is `refreshed the read-only view of …`.
+- **A CIFS archive mount can go stale when the car drives away mid-upload.** The mount
+  stays in `/proc/mounts` while `mountpoint(1)` can no longer stat it, so `mount(8)`
+  returns `EBUSY` and every lane retry fails. Observed 2026-12-21: the upload died with
+  `Host is down (112)` at 12:52 when the car left home; a manual `umount` + `mount
+  /mnt/archive` at 14:47 restored it. `run/xpeng-archive.sh` now lazily detaches a stale
+  `/proc/mounts` entry before remounting.
 - **`status.json` is the normal lane's view only.** The emergency lane runs every 120 s
   and used to overwrite it with `drive_clips 0`; per-lane files are now written
   (`status-<lane>.json`) and only the normal lane updates `status.json`, which the card

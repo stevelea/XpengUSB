@@ -234,6 +234,16 @@ if [ "${XPENG_ARCHIVE_REQUIRE_MOUNT:-1}" = 1 ] && ! is_mountpoint "$ARCHIVE_ROOT
   # In XPENG mode archiveloop execs the XPENG loop before it would have mounted
   # the archive, so the lane owns the mount. fstab has it as noauto on purpose:
   # boot must not block on a NAS that is away.
+  #
+  # A CIFS mount that died when the network changed (the car drove away
+  # mid-upload) can stay in /proc/mounts while mountpoint(1) now fails to stat
+  # it. mount(8) then refuses with EBUSY and every lane retry fails forever.
+  # Detach that stale mount lazily before mounting a fresh one.
+  if [ -r /proc/mounts ] && awk -v p="$ARCHIVE_ROOT" '$2 == p {found=1} END {exit !found}' /proc/mounts; then
+    log "detaching the stale archive mount at $ARCHIVE_ROOT"
+    umount -l "$ARCHIVE_ROOT" 2>/dev/null || true
+    sleep 1
+  fi
   if ! mount "$ARCHIVE_ROOT" 2>/dev/null; then
     log "archive $ARCHIVE_ROOT is not mounted and cannot be mounted - nothing to do"
     exit 1

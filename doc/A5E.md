@@ -253,6 +253,14 @@ emergency lane completed its cycle. The normal lane still skips on `network=wifi
 `home`), so normal clips wait for home Wi-Fi rather than uploading over the
 phone hotspot.
 
+**The CIFS mount can go stale when the car leaves home mid-upload.** On
+2026-12-21 the normal upload died at 12:52 (`Host is down (112)`) when the car
+drove off; the mount stayed in `/proc/mounts` while `mountpoint` could no
+longer stat it, so retries failed with EBUSY until a manual `umount` +
+`mount /mnt/archive` at 14:47. `xpeng-archive.sh` now lazily detaches a stale
+`/proc/mounts` entry before remounting, so the next lane pass recovers on its
+own.
+
 ## Software notes for this image
 
 - **Python is 3.9.** `asyncio.Event`/`Lock` created in `__init__` bind to no loop
