@@ -15,7 +15,9 @@ archive saw nothing; the 756 clips on LUN 1 were rescued into the cam image. A r
 music LUN experiment (`XPENG_MUSIC_RO=1`) then stopped recording altogether: the recorder
 does not fall back to LUN 0 while LUN 1 is present, even read-only. LUN 1 is disabled again
 (`music_disk.bin.disabled`; the rescued clips are hidden at `Music/.rescued-XP_DCIM` on it).
-Only LUN 0 is exposed. See `doc/A5E.md` — a second LUN is not safe to assume.
+**Music now lives in `Music/` on the cam image** (merged 2026-12-21: 30 FLACs / 2.4 GB, two
+albums, size-verified), so only LUN 0 is exposed and the head unit plays from the single
+dashcam volume. See `doc/A5E.md` — a second LUN is not safe to assume.
 
 **Car board since 2026-12-04: Radxa Cubie A5E** (Allwinner A527, 8× A55, 2 GB, Wi-Fi 6,
 vendor Debian 11 kernel 5.15.147-20-aw2501, U-Boot in SPI, root on NVMe) — `doc/A5E.md` is
@@ -81,7 +83,8 @@ hardware verdicts.
   (`/srv/music-staging`, group-writable for `stevelea`) into the MUSIC volume
   (`/backingfiles/music_disk.bin`) — stops the gadget, rw-mounts the image,
   rsyncs into `Music/`, restarts the gadget. `--dry-run` / `--force` / `--keep-gadget`.
-  Installed on the car board as `/usr/local/bin/xpeng-music-import`.
+  Installed on the car board as `/usr/local/bin/xpeng-music-import`. It still targets the old
+  MUSIC image; the A5E now uses the `Music/` folder on the cam image, so retarget it first.
 - `tools/xpeng-settings/` — the board's web UI (stdlib Python, port 8081, Basic auth):
   status, `/clips` lite local viewer (play/download clips from `/mnt/cam`, no transcode),
   settings, Wi-Fi, OBD adapter, `/obd-stats`, `/mqtt` config, `/services` restart/reboot,

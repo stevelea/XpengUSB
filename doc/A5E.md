@@ -84,6 +84,10 @@ creates the sparse drive image). Two vendor-image specifics:
 
 ## Two drives on one USB port (dashcam + music)
 
+**Current A5E layout (2026-12-21): one LUN.** Music was merged into the cam image's
+`Music/` folder (30 FLACs, 2.4 GB, size-verified) and `music_disk.bin` is `.disabled`.
+The two-LUN notes below are retained as the experiment history.
+
 The gadget is one `mass_storage.0` function with **multiple LUNs** — the same
 mechanism TeslaUSB uses for Tesla's music volume:
 
@@ -117,7 +121,8 @@ second LUN is present.** If the dashcam must be on the cam image, expose only
 LUN 0: `mv /backingfiles/music_disk.bin{,.disabled}` and restart
 `xpeng-gadget` (the gadget script includes each image only if it exists).
 
-To fill it over the network instead, sftp albums into `/srv/music-staging` on the
+To fill it over the network instead (this tool still targets the music LUN; the
+A5E now uses the `Music/` folder on the cam image), sftp albums into `/srv/music-staging` on the
 board (`~/music-staging` for the `stevelea` user is a symlink to it) and run
 `sudo xpeng-music-import` (`tools/xpeng-music-import.sh`). It stops the
 gadget, loop-mounts the image read-write, rsyncs the staging tree into `Music/`,
@@ -138,10 +143,14 @@ dashcam folder there. **The read-only LUN did not work:** while the car was
 driving at 11:09 that day it wrote nothing to either LUN until LUN 1 was removed
 again — the recorder does not fall back from a read-only LUN to LUN 0. LUN 1 is
 disabled again and recording resumed on LUN 0 within a minute (first new clips
-11:10–11:12). The hidden backup stays on `music_disk.bin.disabled` until the
-archive confirms the cam-image copies. Any future music support has to keep a
-single writable LUN — e.g. merge `Music/` into the cam image — or otherwise
-prove the recorder stays on LUN 0 in the car.
+11:10–11:12). On the same day the music was merged into the cam image's
+`Music/` folder: 30 FLACs / 2.4 GB (two albums plus `readme.txt`) copied with
+rsync and size-verified, excluding `._*` AppleDouble files and the hidden
+`Music/.rescued-*` rescue folders. The A5E now exposes a single LUN; the head
+unit plays `Music/` from the cam volume. `music_disk.bin.disabled` keeps the
+duplicate FLACs and the hidden rescue backup. `tools/xpeng-music-import.sh`
+still targets the old MUSIC image and must be retargeted to the cam image's
+`Music/` before it is used again.
 
 ## Sizing the drive image
 
