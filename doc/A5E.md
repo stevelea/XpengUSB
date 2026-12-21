@@ -125,20 +125,23 @@ then puts the gadget back — the gadget has to go, because a bound gadget and a
 read-write FAT mount are two writers on the same volume. `--dry-run` shows the
 plan without writing; `--force` skips its "is the car writing?" wait.
 
-On 2026-12-21 the A5E first removed LUN 1 to force the recorder back to LUN 0
+On 2026-12-21 the A5E removed LUN 1 to force the recorder back to LUN 0
 (`music_disk.bin` renamed to `music_disk.bin.disabled`), after copying all 756
 clips into the cam image (size-verified) so the normal lane archives them. It
-then brought music back **read-only** as an experiment: restore the file, set
+then tried bringing music back **read-only**: restore the file, set
 `XPENG_MUSIC_RO=1` in the root config, and `enable_gadget.sh` writes `ro=1` to
 `lun.1/ro` before opening the backing file. (`ro` after `file` fails with
 `EBUSY` and aborts the gadget start, so the order matters.) The rescued clips
 were moved off the music image's root `XP_DCIM` into
 `Music/.rescued-XP_DCIM` (with `.nomedia`) so the recorder no longer sees a
-dashcam folder there; that hidden copy stays on the read-only music image as a
-backup until the archive confirms the cam-image copies. The head unit should
-still mount the read-only volume and play `Music/`. If the recorder still does
-not write to LUN 0 with LUN 1 present, disable the music LUN again; a second
-writable LUN is not worth a silent dashcam outage.
+dashcam folder there. **The read-only LUN did not work:** while the car was
+driving at 11:09 that day it wrote nothing to either LUN until LUN 1 was removed
+again — the recorder does not fall back from a read-only LUN to LUN 0. LUN 1 is
+disabled again and recording resumed on LUN 0 within a minute (first new clips
+11:10–11:12). The hidden backup stays on `music_disk.bin.disabled` until the
+archive confirms the cam-image copies. Any future music support has to keep a
+single writable LUN — e.g. merge `Music/` into the cam image — or otherwise
+prove the recorder stays on LUN 0 in the car.
 
 ## Sizing the drive image
 
