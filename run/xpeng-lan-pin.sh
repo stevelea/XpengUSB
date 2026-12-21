@@ -17,6 +17,7 @@
 #
 # Environment:
 #   XPENG_ARCHIVE_HOST   default $XPENG_HOME_HOST, else 192.0.2.10
+#   XPENG_ARCHIVE_MOUNT  archive mount to remount on arrival home (default /mnt/archive)
 #   XPENG_LAN_IFACE      default wlan0
 #   XPENG_LAN_GATEWAY    default: the default gateway on XPENG_LAN_IFACE
 #   XPENG_LAN_PIN_FORCE  set to "lan" or "away" to force a branch (testing)
@@ -26,6 +27,7 @@ CONF_FILE="${XPENG_CONF:-/root/teslausb_setup_variables.conf}"
 if [ -r "$CONF_FILE" ]; then . "$CONF_FILE"; fi
 
 HOST="${XPENG_ARCHIVE_HOST:-${XPENG_HOME_HOST:-192.0.2.10}}"
+ARCHIVE_MOUNT="${XPENG_ARCHIVE_MOUNT:-/mnt/archive}"
 IFACE="${XPENG_LAN_IFACE:-wlan0}"
 GATEWAY="${XPENG_LAN_GATEWAY:-}"
 TABLE=52
@@ -40,6 +42,24 @@ function on_lan {
   local want
   want="$(printf '%s' "$HOST" | cut -d. -f1-3)"
   ip -4 -o addr show dev "$IFACE" 2>/dev/null | grep -q "inet ${want}\."
+}
+
+function remount_archive {
+  local mnt="$ARCHIVE_MOUNT"
+  [ -n "$mnt" ] || return 0
+  if ! mountpoint -q "$mnt" 2>/dev/null; then
+    return 0
+  fi
+  # A mount made while away (the emergency lane, over the tailnet) keeps its
+  # tailnet CIFS session after arrival home. Now that the NAS route is on the
+  # LAN, replace it with a fresh LAN mount. Lazy, so an active reader does not
+  # block the swap.
+  umount -l "$mnt" 2>/dev/null || true
+  if mount "$mnt" 2>/dev/null; then
+    log "remounted $mnt on the LAN route"
+  else
+    log "could not remount $mnt after pinning the LAN route"
+  fi
 }
 
 function default_gateway {
@@ -76,6 +96,7 @@ if on_lan; then
   if ip route replace "${HOST}/32" via "$GATEWAY" dev "$IFACE" table "$TABLE" 2>/dev/null
   then
     log "pinned $HOST to the LAN via $GATEWAY ($IFACE)"
+    remount_archive
   else
     log "could not pin $HOST to the LAN"
     exit 1

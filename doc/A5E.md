@@ -259,7 +259,10 @@ drove off; the mount stayed in `/proc/mounts` while `mountpoint` could no
 longer stat it, so retries failed with EBUSY until a manual `umount` +
 `mount /mnt/archive` at 14:47. `xpeng-archive.sh` now lazily detaches a stale
 `/proc/mounts` entry before remounting, so the next lane pass recovers on its
-own.
+own. The `xpeng-lan-pin` timer also lazy-remounts `/mnt/archive` when the
+board arrives home, replacing a mount the away emergency lane opened over the
+tailnet with a LAN mount (a tailnet CIFS session lingered into the normal lane
+and later dropped at 21:16).
 
 ## Software notes for this image
 

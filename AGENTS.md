@@ -57,7 +57,9 @@ hardware verdicts.
 - `run/xpeng-lan-pin.sh` — with Tailscale `--accept-routes`, table 52 hijacks the whole
   home LAN; this pins the archive host to the local gateway while on the LAN, and removes
   the pin when away. Runs from `xpeng-lan-pin.timer` (30 s), installed by
-  `tools/xpeng-install-units.sh`. The A5E needs `--accept-routes` on for the
+  `tools/xpeng-install-units.sh`. On arrival home it also lazy-remounts
+  `XPENG_ARCHIVE_MOUNT`, replacing a CIFS session the away emergency lane opened
+  over the tailnet with a LAN mount. The A5E needs `--accept-routes` on for the
   away-from-home emergency lane to reach the NAS (fixed 2026-12-21).
 - `run/{cifs,nfs,rsync,rclone,none}_archive/archive-clips.sh` — one small backend each;
   **reuse, do not rewrite**.
@@ -144,7 +146,9 @@ hardware verdicts.
   returns `EBUSY` and every lane retry fails. Observed 2026-12-21: the upload died with
   `Host is down (112)` at 12:52 when the car left home; a manual `umount` + `mount
   /mnt/archive` at 14:47 restored it. `run/xpeng-archive.sh` now lazily detaches a stale
-  `/proc/mounts` entry before remounting.
+  `/proc/mounts` entry before remounting. The lan-pin timer also replaces an
+  archive mount that was opened over the tailnet while away when the board
+  arrives home.
 - **`status.json` is the normal lane's view only.** The emergency lane runs every 120 s
   and used to overwrite it with `drive_clips 0`; per-lane files are now written
   (`status-<lane>.json`) and only the normal lane updates `status.json`, which the card
